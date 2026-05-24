@@ -977,13 +977,16 @@ async def validate_cart(data: CartValidateRequest):
             volume_discount = round(total * volume_discount_percent / 100, 2)
             break
     
-    # Shipping fee: free above ₹200, else ₹50.
-    # Free-shipping threshold can be overridden via site_settings.free_shipping_threshold
-    free_shipping_threshold = float((settings_doc or {}).get("free_shipping_threshold") or 200)
-    shipping_fee_amount = float((settings_doc or {}).get("shipping_fee") or 50)
+    # Band Margin Strategy: free shipping ≥₹999, ₹99 convenience fee below, MOQ ₹300.
+    # Overridable via site_settings (free_shipping_threshold / shipping_fee / moq_amount).
+    free_shipping_threshold = float((settings_doc or {}).get("free_shipping_threshold") or 999)
+    shipping_fee_amount = float((settings_doc or {}).get("shipping_fee") or 99)
+    moq_amount = float((settings_doc or {}).get("moq_amount") or 300)
     pre_ship_total = max(total - volume_discount, 0)
     shipping_fee = 0 if pre_ship_total >= free_shipping_threshold else shipping_fee_amount
     free_shipping_remaining = max(0, free_shipping_threshold - pre_ship_total)
+    moq_remaining = max(0, moq_amount - pre_ship_total) if pre_ship_total > 0 else 0
+    moq_block = bool(pre_ship_total > 0 and pre_ship_total < moq_amount)
 
     final_total = pre_ship_total + cod_premium + shipping_fee
     total_savings = max(mrp_total - (final_total - shipping_fee - cod_premium), 0)
@@ -999,6 +1002,9 @@ async def validate_cart(data: CartValidateRequest):
         "shipping_fee": shipping_fee,
         "free_shipping_threshold": free_shipping_threshold,
         "free_shipping_remaining": free_shipping_remaining,
+        "moq_amount": moq_amount,
+        "moq_remaining": moq_remaining,
+        "moq_block": moq_block,
         "payment_method": data.payment_method,
         "total": final_total,
         "savings": total_savings,

@@ -38,6 +38,8 @@ from routes import concerns as concerns_routes
 from routes import image_ai as image_ai_routes
 from routes import reviews as reviews_routes
 from routes import customer_auth as customer_auth_routes
+from routes import bulk_import as bulk_import_routes
+from services.bulk_import_service import BulkImportService
 
 
 ROOT_DIR = Path(__file__).parent
@@ -462,8 +464,16 @@ async def create_order(order_input: OrderCreate):
             server_referral_discount = min(float(order_input.referral_discount or 50), 50.0)
 
     server_amount_before_shipping = max(0.0, computed_subtotal - server_coupon_discount - server_referral_discount)
-    # Free shipping over ₹499 (matches frontend rule)
-    server_shipping = 0.0 if server_amount_before_shipping >= 499 else 49.0
+    # Band Margin Pricing Strategy (per Universal Website Profitability doc):
+    #   • MOQ: block carts below ₹300
+    #   • Free shipping ≥ ₹999
+    #   • ₹99 flat convenience fee when cart < ₹999 (covers ~half of fixed ₹187/order cost)
+    if server_amount_before_shipping > 0 and server_amount_before_shipping < 300:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Minimum order amount is ₹300. Add more items to your cart. (current: ₹{server_amount_before_shipping:.0f})"
+        )
+    server_shipping = 0.0 if server_amount_before_shipping >= 999 else 99.0
     server_final_amount = round(server_amount_before_shipping + server_shipping, 2)
 
     # Reject if client-sent amount differs by more than ₹1 (rounding tolerance)
@@ -1458,6 +1468,10 @@ reviews_routes.set_admin_sessions(admin_sessions)
 
 # Share admin_sessions with consultation routes for token verification
 consultation_routes.set_admin_sessions(admin_sessions)
+
+# Wire bulk-import service + auth into its routes module
+bulk_import_service = BulkImportService(db)
+bulk_import_routes.setup(bulk_import_service, admin_sessions, verify_admin_token)
 
 @api_router.post("/admin/login")
 async def admin_login(request: AdminLoginRequest, response: Response):
@@ -3160,6 +3174,7 @@ app.include_router(_visitor_tracking.router)
 # Customer Email OTP auth + orders + cart
 customer_auth_routes.init_auth_router(db)
 app.include_router(customer_auth_routes.router, prefix="/api")
+app.include_router(bulk_import_routes.router)
 
 # Email service (Gmail → SendGrid auto-failover at 250 emails/day IST)
 from services import email_service as _email_service

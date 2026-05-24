@@ -186,6 +186,10 @@ function CartPage() {
 
   const proceedToCheckout = () => {
     if (!cartData?.items?.length) return;
+    if (cartData?.moq_block) {
+      alert(`Minimum order amount is ₹${cartData.moq_amount || 300}. Add ₹${Math.ceil(cartData.moq_remaining)} more to checkout.`);
+      return;
+    }
     trackAction('initiate_checkout', { items: cartData.items.length, total: cartData.total });
     if (window.fbq) window.fbq('track', 'InitiateCheckout', { value: cartData.total, currency: 'INR', num_items: cartData.item_count });
     navigate('/checkout', { state: { cartData, paymentMethod: 'prepaid', coupon: appliedCoupon } });
@@ -465,22 +469,27 @@ function CartPage() {
                 {cartData.discount > 0 && <div className="flex justify-between text-green-600"><span>Coupon Discount</span><span>-₹{cartData.discount}</span></div>}
                 {cartData.volume_discount > 0 && <div className="flex justify-between text-purple-600"><span>Buy More Discount ({cartData.volume_discount_percent}% off)</span><span>-₹{cartData.volume_discount}</span></div>}
                 <div className="flex justify-between text-gray-700">
-                  <span>Shipping</span>
+                  <span>{cartData.shipping_fee > 0 ? 'Convenience &amp; Delivery Fee' : 'Shipping'}</span>
                   {cartData.shipping_fee > 0
                     ? <span className="font-medium text-orange-600" data-testid="shipping-fee">₹{cartData.shipping_fee}</span>
                     : <span className="text-green-600 font-medium" data-testid="shipping-free">FREE</span>}
                 </div>
                 {cartData.shipping_fee > 0 && cartData.free_shipping_remaining > 0 && (
                   <div className="bg-amber-50 border border-amber-100 rounded-lg p-2 text-[11px] text-amber-800 leading-snug" data-testid="free-shipping-nudge">
-                    <span className="font-semibold">Add ₹{Math.ceil(cartData.free_shipping_remaining)} more</span> to get <span className="font-semibold">free delivery</span> 🚚
+                    <span className="font-semibold">Add ₹{Math.ceil(cartData.free_shipping_remaining)} more</span> to skip the ₹{cartData.shipping_fee} fee and get <span className="font-semibold">free delivery</span> 🚚
+                  </div>
+                )}
+                {cartData.moq_block && (
+                  <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5 text-[11px] text-rose-800 leading-snug" data-testid="moq-block-banner">
+                    <span className="font-semibold">Minimum order ₹{cartData.moq_amount || 300}.</span> Add <b>₹{Math.ceil(cartData.moq_remaining)}</b> more to proceed.
                   </div>
                 )}
                 <div className="border-t border-gray-100 pt-2.5 flex justify-between font-bold text-gray-900 text-lg"><span>Total</span><span>₹{cartData.total?.toLocaleString()}</span></div>
               </div>
             </div>
 
-            <button onClick={proceedToCheckout} className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-4 rounded-2xl text-base shadow-xl shadow-green-200/40 transition-all" data-testid="proceed-checkout-btn">
-              Proceed to Checkout
+            <button onClick={proceedToCheckout} disabled={cartData?.moq_block} className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-4 rounded-2xl text-base shadow-xl shadow-green-200/40 transition-all disabled:opacity-60 disabled:cursor-not-allowed" data-testid="proceed-checkout-btn">
+              {cartData?.moq_block ? `Add ₹${Math.ceil(cartData.moq_remaining)} more to checkout` : 'Proceed to Checkout'}
             </button>
 
             {/* Social Proof Badges */}
