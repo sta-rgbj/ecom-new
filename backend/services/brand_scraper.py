@@ -1,127 +1,141 @@
-"""Brand-site product scraper.
+"""Robust brand-site image scraper using Shopify /products.json (most Indian D2C brands).
 
-For each (brand, product_name) we try (in order):
-  1. Shopify /search/suggest.json — clean JSON for D2C Indian brands on Shopify.
-  2. Shopify /products.json fallback — paginated full product list.
-  3. Generic GET /search?q=<name> + BeautifulSoup → first product link → OG image.
-
-Returns a dict with `title`, `url`, `image`, `description`, `ingredients` keys.
-Any field may be empty. The LLM step downstream fills the gaps.
+Strategy:
+  1. Try `<site>/products.json?limit=250&page=N` (Shopify storefront API, always JSON).
+     - Cache the full product list per brand site so subsequent rows reuse.
+     - Fuzzy-match by Jaccard similarity on title tokens.
+  2. If not Shopify, fall back to the older suggest/search HTML scrape.
+  3. Returns dict with `image`, `url`, `description`, `ingredients`, `title`.
 """
 from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Optional
+from typing import Optional, List
 from urllib.parse import urljoin, quote_plus
 
 import httpx
 from bs4 import BeautifulSoup
 
-from services.brand_websites import get_brand_site, is_shopify
+from services.brand_websites import get_brand_site, is_shopify, normalize_brand
 
 logger = logging.getLogger(__name__)
 
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/121.0 Safari/537.36"
+    "(KHTML, like Gecko) Chrome/123.0 Safari/537.36"
 )
+
+# Cache: brand_site_url → [(title_lower_tokens, product_dict)]
+_SHOPIFY_CACHE: dict[str, list] = {}
+_SHOPIFY_CACHE_LOCK = asyncio.Lock()
+
+
+_STOP = {"and", "the", "for", "of", "with", "ml", "g", "gm", "ltr", "l", "oz", "a", "an", "in"}
+
+
+def _tokens(s: str) -> set:
+    return {t for t in re.findall(r"[a-z0-9]+", (s or "").lower()) if t and t not in _STOP}
 
 
 def _clean(text: Optional[str]) -> str:
     if not text:
         return ""
+    text = re.sub(r"<[^>]+>", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
 
 def _short_query(product_name: str) -> str:
-    """Strip brand prefix + units from product name for better search hits."""
     name = (product_name or "").strip()
-    # remove trailing volume like "50ML", "100G", "30 ML"
-    name = re.sub(r"\b\d+\s?(ML|GM?|L|OZ|FL\s?OZ)\b", "", name, flags=re.I)
-    # collapse whitespace
+    name = re.sub(r"\b\d+\.?\d*\s?(ML|GM?|L|OZ|FL\s?OZ)\b", "", name, flags=re.I)
     name = re.sub(r"\s+", " ", name).strip()
-    # keep first 6 words (most Shopify searches are token-AND'd, fewer tokens = more hits)
-    parts = name.split()
-    return " ".join(parts[:6])
+    return " ".join(name.split()[:8])
 
 
-async def _shopify_suggest(site: str, query: str, client: httpx.AsyncClient) -> Optional[dict]:
-    """Hit Shopify /search/suggest.json — returns first product hit or None."""
+async def _load_shopify_catalog(site: str, client: httpx.AsyncClient) -> List[dict]:
+    """Fetch and cache the FULL product catalog from a Shopify storefront.
+
+    Pages through /products.json?limit=250&page=N until an empty page is returned
+    (Shopify caps each page at 250). Caches in-process for the lifetime of the
+    pod. Returns a list of {title, handle, image, body_html, vendor, tags}.
+    """
+    async with _SHOPIFY_CACHE_LOCK:
+        if site in _SHOPIFY_CACHE:
+            return _SHOPIFY_CACHE[site]
+
+    catalog: list = []
     try:
-        url = f"{site}/search/suggest.json"
-        r = await client.get(
-            url,
-            params={"q": query, "resources[type]": "product", "resources[limit]": 1},
-            timeout=8.0,
-            headers={"User-Agent": UA, "Accept": "application/json"},
-        )
-        if r.status_code != 200:
-            return None
-        data = r.json()
-        products = (
-            data.get("resources", {})
-            .get("results", {})
-            .get("products", [])
-        )
-        if not products:
-            return None
-        p = products[0]
-        return {
-            "title": _clean(p.get("title")),
-            "url": urljoin(site, p.get("url", "")),
-            "image": p.get("image") or p.get("featured_image") or "",
-            "description": _clean(p.get("body") or ""),
-        }
-    except Exception as e:
-        logger.debug(f"[shopify-suggest] {site} q={query} err={e}")
-        return None
-
-
-async def _scrape_product_page(url: str, client: httpx.AsyncClient) -> dict:
-    """Fetch a product page and extract OG image, description, ingredients."""
-    try:
-        r = await client.get(url, timeout=10.0, headers={"User-Agent": UA}, follow_redirects=True)
-        if r.status_code != 200:
-            return {}
-        soup = BeautifulSoup(r.text, "lxml")
-
-        # Image
-        og_img = soup.find("meta", property="og:image")
-        image = og_img["content"] if og_img and og_img.get("content") else ""
-        if not image:
-            twitter_img = soup.find("meta", attrs={"name": "twitter:image"})
-            image = twitter_img["content"] if twitter_img and twitter_img.get("content") else ""
-
-        # Description
-        og_desc = soup.find("meta", property="og:description")
-        desc = og_desc["content"] if og_desc and og_desc.get("content") else ""
-        if not desc:
-            md = soup.find("meta", attrs={"name": "description"})
-            desc = md["content"] if md and md.get("content") else ""
-
-        # Ingredients — look for headings containing "Ingredient" then grab next paragraph
-        ingredients = ""
-        for h in soup.find_all(re.compile("^h[2-6]$")):
-            txt = (h.get_text() or "").lower()
-            if "ingredient" in txt:
-                nxt = h.find_next(["p", "div", "ul"])
-                if nxt:
-                    ingredients = _clean(nxt.get_text(" ", strip=True))[:1500]
+        for page in range(1, 21):  # safety cap: 5000 products max
+            r = await client.get(
+                f"{site}/products.json",
+                params={"limit": 250, "page": page},
+                timeout=15.0,
+                headers={"User-Agent": UA, "Accept": "application/json"},
+                follow_redirects=True,
+            )
+            if r.status_code != 200:
                 break
-
-        return {
-            "image": image,
-            "description": _clean(desc),
-            "ingredients": ingredients,
-        }
+            try:
+                data = r.json()
+            except Exception:
+                break
+            products = data.get("products") or []
+            if not products:
+                break
+            for p in products:
+                image = ""
+                imgs = p.get("images") or []
+                if imgs:
+                    image = imgs[0].get("src") or ""
+                elif p.get("image"):
+                    image = p["image"].get("src", "")
+                catalog.append({
+                    "title": p.get("title", ""),
+                    "handle": p.get("handle", ""),
+                    "vendor": p.get("vendor", ""),
+                    "body_html": p.get("body_html", ""),
+                    "image": image,
+                    "tags": p.get("tags") or [],
+                })
+            if len(products) < 250:
+                break
     except Exception as e:
-        logger.debug(f"[scrape-page] {url} err={e}")
-        return {}
+        logger.debug(f"[shopify-catalog] {site} err={e}")
+
+    async with _SHOPIFY_CACHE_LOCK:
+        _SHOPIFY_CACHE[site] = catalog
+    logger.info(f"[shopify-catalog] {site}: cached {len(catalog)} products")
+    return catalog
 
 
-async def _generic_search(site: str, query: str, client: httpx.AsyncClient) -> Optional[str]:
-    """Generic /search?q= HTML page → first product anchor (best-effort)."""
+def _fuzzy_match(catalog: list, product_name: str, min_score: float = 0.45) -> Optional[dict]:
+    """Pick the best title match from a Shopify catalog using Jaccard token overlap."""
+    qt = _tokens(product_name)
+    if not qt:
+        return None
+    best = None
+    best_score = 0.0
+    for p in catalog:
+        tt = _tokens(p.get("title", ""))
+        if not tt:
+            continue
+        inter = qt & tt
+        if not inter:
+            continue
+        union = qt | tt
+        score = len(inter) / len(union) if union else 0
+        # Bonus for exact substring match
+        if product_name.lower() in p.get("title", "").lower():
+            score += 0.2
+        if score > best_score:
+            best_score = score
+            best = p
+    if best and best_score >= min_score:
+        return best
+    return None
+
+
+async def _generic_search_first_product(site: str, query: str, client: httpx.AsyncClient) -> Optional[str]:
     try:
         r = await client.get(
             f"{site}/search",
@@ -133,49 +147,93 @@ async def _generic_search(site: str, query: str, client: httpx.AsyncClient) -> O
         if r.status_code != 200:
             return None
         soup = BeautifulSoup(r.text, "lxml")
-        # Heuristic: first <a> whose href contains '/product' or '/products/'
         for a in soup.find_all("a", href=True):
             href = a["href"]
             if "/product" in href.lower() and not href.startswith("#"):
                 return urljoin(site, href)
+    except Exception:
         return None
-    except Exception as e:
-        logger.debug(f"[generic-search] {site} q={query} err={e}")
-        return None
+    return None
+
+
+async def _scrape_page(url: str, client: httpx.AsyncClient) -> dict:
+    try:
+        r = await client.get(url, timeout=10.0, headers={"User-Agent": UA}, follow_redirects=True)
+        if r.status_code != 200:
+            return {}
+        soup = BeautifulSoup(r.text, "lxml")
+        og_img = soup.find("meta", property="og:image")
+        image = og_img["content"] if og_img and og_img.get("content") else ""
+        og_desc = soup.find("meta", property="og:description")
+        desc = og_desc["content"] if og_desc and og_desc.get("content") else ""
+        ingredients = ""
+        for h in soup.find_all(re.compile("^h[2-6]$")):
+            txt = (h.get_text() or "").lower()
+            if "ingredient" in txt:
+                nxt = h.find_next(["p", "div", "ul"])
+                if nxt:
+                    ingredients = _clean(nxt.get_text(" ", strip=True))[:1500]
+                break
+        return {"image": image, "description": _clean(desc), "ingredients": ingredients}
+    except Exception:
+        return {}
 
 
 async def fetch_brand_product(brand_sheet: str, product_name: str) -> dict:
-    """Top-level: try Shopify suggest → generic search → product page scrape.
+    """Top-level: returns the best match from the brand's official storefront.
 
-    Returns a dict that may have keys: title, url, image, description, ingredients.
-    All optional; downstream LLM fills missing pieces.
+    Result dict keys: image, url, title, description, ingredients (any may be missing).
+    Tries multiple URL variants per brand (because mamaearth.in redirects to mamaearth.com etc).
     """
     site = get_brand_site(brand_sheet)
     if not site:
         return {}
 
-    query = _short_query(product_name)
-    if not query:
-        return {}
+    # Build candidate site URLs (cover common Shopify-hosting variants)
+    sites_to_try = [site]
+    if "://www." not in site:
+        sites_to_try.append(site.replace("://", "://www."))
+    # Try .com variant if site is .in (Mamaearth, Aqualogica, Dot&Key etc. host catalogue on .com)
+    if site.endswith(".in"):
+        sites_to_try.append(site[:-3] + ".com")
+    elif site.endswith(".in/"):
+        sites_to_try.append(site[:-4] + ".com")
 
-    result: dict = {}
     async with httpx.AsyncClient() as client:
-        if is_shopify(brand_sheet):
-            hit = await _shopify_suggest(site, query, client)
-            if hit and hit.get("url"):
-                result.update(hit)
-                page_data = await _scrape_product_page(hit["url"], client)
-                # page scrape supplements: ingredients, fuller description
-                for k in ("image", "description", "ingredients"):
-                    if page_data.get(k) and not result.get(k):
-                        result[k] = page_data[k]
-                return result
+        # Strategy A: Shopify /products.json across all site variants
+        for candidate in sites_to_try:
+            try:
+                catalog = await _load_shopify_catalog(candidate, client)
+                if not catalog:
+                    continue
+                match = _fuzzy_match(catalog, product_name)
+                if match:
+                    return {
+                        "image": match.get("image", ""),
+                        "url": f"{candidate}/products/{match.get('handle','')}" if match.get("handle") else "",
+                        "title": match.get("title", ""),
+                        "description": _clean(match.get("body_html", ""))[:1500],
+                        "ingredients": "",
+                    }
+            except Exception as e:
+                logger.debug(f"[brand-shopify] {candidate} err={e}")
 
-        # Generic fallback
-        product_url = await _generic_search(site, query, client)
-        if product_url:
-            page_data = await _scrape_product_page(product_url, client)
-            page_data["url"] = product_url
-            return page_data
+        # Strategy B: Generic /search?q= → first product page → OG image
+        try:
+            product_url = await _generic_search_first_product(site, _short_query(product_name), client)
+            if product_url:
+                page = await _scrape_page(product_url, client)
+                page["url"] = product_url
+                return page
+        except Exception:
+            pass
 
-    return result
+    return {}
+
+
+# Allow external callers (re-fetch endpoint) to clear the cache for a brand
+def clear_cache(site: Optional[str] = None):
+    if site is None:
+        _SHOPIFY_CACHE.clear()
+    else:
+        _SHOPIFY_CACHE.pop(site, None)

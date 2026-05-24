@@ -3,7 +3,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
 import {
   Upload, Play, Pause, X, RefreshCw, ChevronLeft, Database,
-  CheckCircle2, AlertCircle, Loader2, FileSpreadsheet, Layers,
+  CheckCircle2, AlertCircle, Loader2, FileSpreadsheet, Layers, Image as ImageIcon,
 } from 'lucide-react';
 
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
@@ -55,6 +55,8 @@ export default function AdminBulkImport() {
   const [activeJob, setActiveJob] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [concurrency, setConcurrency] = useState(8);
+  const [coverage, setCoverage] = useState(null);
+  const [refetching, setRefetching] = useState(false);
 
   const headers = { 'X-Admin-Token': adminToken };
 
@@ -82,7 +84,29 @@ export default function AdminBulkImport() {
     }
   }, [adminToken]);
 
-  useEffect(() => { loadJobs(); }, [loadJobs]);
+  const loadCoverage = useCallback(async () => {
+    try {
+      const r = await axios.get(`${API}/admin/bulk-import/stats/image-coverage`, { headers });
+      setCoverage(r.data);
+    } catch (e) {
+      console.error('coverage stats failed', e);
+    }
+  }, [adminToken]);
+
+  const refetchAllImages = async () => {
+    if (!window.confirm('Re-fetch images for ALL products currently missing a real image? This runs in the background.')) return;
+    setRefetching(true);
+    try {
+      const r = await axios.post(`${API}/admin/bulk-import/refetch-images?only_needs_image=true&limit=2000`, null, { headers });
+      alert(`Queued ${r.data.queued} products for image re-fetch. Refresh coverage in 1-2 min to see progress.`);
+    } catch (e) {
+      alert('Failed: ' + (e.response?.data?.detail || e.message));
+    } finally {
+      setRefetching(false);
+    }
+  };
+
+  useEffect(() => { loadJobs(); loadCoverage(); }, [loadJobs, loadCoverage]);
 
   // Poll active job every 2s while it is running
   useEffect(() => {
@@ -90,9 +114,10 @@ export default function AdminBulkImport() {
     const id = setInterval(() => {
       loadActiveJob(activeJob.job_id);
       loadJobs();
-    }, 2000);
+      loadCoverage();
+    }, 2500);
     return () => clearInterval(id);
-  }, [activeJob?.job_id, loadActiveJob, loadJobs]);
+  }, [activeJob?.job_id, loadActiveJob, loadJobs, loadCoverage]);
 
   const handleUpload = async (e) => {
     const f = e.target.files?.[0];
@@ -207,6 +232,51 @@ export default function AdminBulkImport() {
             </div>
           </div>
         </div>
+
+        {/* Image coverage panel */}
+        {coverage && coverage.total > 0 && (
+          <div className="bg-white rounded-2xl border border-stone-200 p-6 shadow-sm" data-testid="image-coverage-panel">
+            <div className="flex items-start justify-between gap-4 flex-wrap">
+              <div className="flex items-start gap-4">
+                <div className="w-12 h-12 rounded-xl bg-violet-50 flex items-center justify-center flex-shrink-0">
+                  <ImageIcon className="w-6 h-6 text-violet-700" />
+                </div>
+                <div>
+                  <h3 className="text-base font-semibold text-stone-900">Image coverage</h3>
+                  <p className="text-sm text-stone-600 mt-0.5">
+                    <span className="text-emerald-700 font-semibold" data-testid="coverage-verified">{coverage.verified_brand_images.toLocaleString()}</span>
+                    {' '}of <span className="font-semibold">{coverage.total.toLocaleString()}</span> products have verified brand-site images
+                    {' '}({coverage.total > 0 ? Math.round((coverage.verified_brand_images / coverage.total) * 100) : 0}%).
+                    {' '}<span className="text-amber-700 font-semibold" data-testid="coverage-manual">{coverage.needs_manual_upload.toLocaleString()}</span> need manual upload.
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 mt-2.5">
+                    {coverage.by_source.map((s) => (
+                      <span
+                        key={s.source}
+                        className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                          s.source === 'brand-site' ? 'bg-emerald-50 text-emerald-700'
+                          : s.source === 'needs_manual' ? 'bg-amber-50 text-amber-700'
+                          : 'bg-stone-100 text-stone-600'
+                        }`}
+                      >
+                        {s.source}: {s.count}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={refetchAllImages}
+                disabled={refetching || coverage.needs_manual_upload === 0}
+                className="px-4 py-2 bg-violet-700 hover:bg-violet-800 disabled:opacity-50 text-white rounded-xl font-medium text-sm flex items-center gap-2 shadow-sm"
+                data-testid="refetch-images-btn"
+              >
+                {refetching ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                Re-fetch missing images ({coverage.needs_manual_upload})
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Active job card */}
         {activeJob && (

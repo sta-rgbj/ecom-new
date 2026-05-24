@@ -29,6 +29,7 @@ from emergentintegrations.llm.chat import LlmChat, UserMessage
 
 from services.brand_scraper import fetch_brand_product
 from services.brand_websites import normalize_brand
+from services.marketplace_scraper import find_product_image
 
 logger = logging.getLogger(__name__)
 
@@ -272,7 +273,7 @@ Rules:
         }
 
 
-def _compose_product_doc(row: dict, enriched: dict, scraped: dict) -> dict:
+def _compose_product_doc(row: dict, enriched: dict, scraped: dict, image_info: Optional[dict] = None) -> dict:
     """Final product document ready for db.products.insert_one."""
     name = row["name"].title()
     brand = row["brand"].strip().title()
@@ -283,11 +284,16 @@ def _compose_product_doc(row: dict, enriched: dict, scraped: dict) -> dict:
     if mrp > 0 and listing > 0 and listing < mrp:
         discount_pct = round((mrp - listing) / mrp * 100, 1)
 
-    # Image — prefer scraped, fall back to themed Unsplash by query
-    image = (scraped.get("image") or "").strip()
-    if not image:
-        q = enriched.get("image_search_query") or f"{brand} {enriched.get('category', '')}"
-        image = f"https://source.unsplash.com/600x600/?{q.replace(' ', ',')}"
+    # Image — verified result from multi-source cascade
+    image = ""
+    image_source = "none"
+    image_verified = False
+    needs_image = True
+    if image_info:
+        image = image_info.get("image") or ""
+        image_source = image_info.get("source") or "none"
+        image_verified = bool(image_info.get("verified"))
+        needs_image = not (image and image_verified)
 
     now = datetime.now(timezone.utc).isoformat()
     return {
@@ -305,6 +311,9 @@ def _compose_product_doc(row: dict, enriched: dict, scraped: dict) -> dict:
         "benefits": enriched["benefits"],
         "how_to_use": enriched["how_to_use"],
         "size": enriched["size"],
+        "image_source": image_source,
+        "image_verified": image_verified,
+        "needs_image": needs_image,
         "images": [image] if image else [],
         "mrp": mrp,
         "prepaid_price": listing,
@@ -345,6 +354,66 @@ class BulkImportService:
     def __init__(self, db):
         self.db = db
         self.api_key = __import__("os").environ.get("EMERGENT_LLM_KEY", "")
+
+    # ----------------------------------------------------------
+    # Image re-fetch (for products that landed without a real image)
+    # ----------------------------------------------------------
+
+    async def refetch_image(self, slug: str) -> dict:
+        """Re-run the image cascade for a single product by slug."""
+        prod = await self.db.products.find_one({"slug": slug}, {"_id": 0, "brand": 1, "name": 1})
+        if not prod:
+            return {"success": False, "error": "Product not found"}
+        try:
+            scraped = await asyncio.wait_for(fetch_brand_product(prod["brand"], prod["name"]), timeout=15.0)
+        except Exception:
+            scraped = {}
+        try:
+            image_info = await asyncio.wait_for(
+                find_product_image(prod["brand"], prod["name"], brand_site_scrape=scraped),
+                timeout=15.0,
+            )
+        except Exception:
+            image_info = {"image": "", "source": "needs_manual", "verified": False}
+        if image_info.get("image") and image_info.get("verified"):
+            await self.db.products.update_one(
+                {"slug": slug},
+                {"$set": {
+                    "images": [image_info["image"]],
+                    "image_source": image_info.get("source") or "brand-site",
+                    "image_verified": True,
+                    "needs_image": False,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }},
+            )
+            return {"success": True, "image": image_info["image"], "source": image_info.get("source")}
+        return {"success": False, "error": "No image found", "source": image_info.get("source")}
+
+    async def refetch_images_bulk(self, only_needs_image: bool = True, limit: int = 500) -> dict:
+        """Re-run image cascade for every imported product still missing a real image.
+
+        Runs in background; returns counts immediately.
+        """
+        q = {"import_source": "bulk-excel"}
+        if only_needs_image:
+            q["$or"] = [{"needs_image": True}, {"image_source": {"$in": ["unsplash", "needs_manual", "none"]}}]
+        cur = self.db.products.find(q, {"_id": 0, "slug": 1, "brand": 1, "name": 1}).limit(limit)
+        targets = await cur.to_list(limit)
+        # Kick off background
+        asyncio.create_task(self._refetch_worker(targets))
+        return {"queued": len(targets)}
+
+    async def _refetch_worker(self, targets: list, concurrency: int = 6):
+        sem = asyncio.Semaphore(concurrency)
+
+        async def one(p):
+            async with sem:
+                try:
+                    await self.refetch_image(p["slug"])
+                except Exception as e:
+                    logger.warning(f"[refetch] {p['slug']} err={e}")
+
+        await asyncio.gather(*[one(t) for t in targets])
 
     async def create_job(self, filename: str, content: bytes) -> dict:
         rows = parse_excel(content)
@@ -499,16 +568,26 @@ class BulkImportService:
                 scraped = {}
                 try:
                     scraped = await asyncio.wait_for(
-                        fetch_brand_product(row["brand"], row["name"]), timeout=20.0
+                        fetch_brand_product(row["brand"], row["name"]), timeout=15.0
                     )
                 except Exception:
                     scraped = {}
+
+                # 1b. Multi-source verified image cascade (brand-site → Nykaa → Amazon → Flipkart → Unsplash)
+                image_info = {}
+                try:
+                    image_info = await asyncio.wait_for(
+                        find_product_image(row["brand"], row["name"], brand_site_scrape=scraped),
+                        timeout=25.0,
+                    )
+                except Exception as e:
+                    logger.warning(f"[image-cascade] {row['name']!r} failed: {e}")
 
                 # 2. LLM enrich
                 enriched = await _llm_enrich(row, scraped, self.api_key)
 
                 # 3. Compose final product doc
-                doc = _compose_product_doc(row, enriched, scraped)
+                doc = _compose_product_doc(row, enriched, scraped, image_info=image_info)
 
                 # Dedupe by (brand, slug) — skip if already imported
                 exists = await self.db.products.find_one(

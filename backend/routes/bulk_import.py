@@ -126,3 +126,51 @@ async def get_job(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+@router.post("/refetch-images")
+async def refetch_images_bulk(
+    only_needs_image: bool = True,
+    limit: int = 500,
+    x_admin_token: str = Header(None, alias="X-Admin-Token"),
+    admin_session: str = Cookie(None),
+):
+    _auth(x_admin_token, admin_session)
+    return await _service.refetch_images_bulk(only_needs_image=only_needs_image, limit=limit)
+
+
+@router.post("/refetch-image/{slug}")
+async def refetch_image_single(
+    slug: str,
+    x_admin_token: str = Header(None, alias="X-Admin-Token"),
+    admin_session: str = Cookie(None),
+):
+    _auth(x_admin_token, admin_session)
+    return await _service.refetch_image(slug)
+
+
+@router.get("/stats/image-coverage")
+async def image_coverage_stats(
+    x_admin_token: str = Header(None, alias="X-Admin-Token"),
+    admin_session: str = Cookie(None),
+):
+    """Counts: how many imported products have verified brand images vs need manual upload."""
+    _auth(x_admin_token, admin_session)
+    db = _service.db
+    total = await db.products.count_documents({"import_source": "bulk-excel"})
+    verified = await db.products.count_documents({"import_source": "bulk-excel", "image_verified": True})
+    needs = await db.products.count_documents({"import_source": "bulk-excel", "$or": [
+        {"needs_image": True},
+        {"image_source": {"$in": ["unsplash", "needs_manual", "none"]}},
+    ]})
+    by_source = await db.products.aggregate([
+        {"$match": {"import_source": "bulk-excel"}},
+        {"$group": {"_id": "$image_source", "count": {"$sum": 1}}},
+        {"$sort": {"count": -1}},
+    ]).to_list(None)
+    return {
+        "total": total,
+        "verified_brand_images": verified,
+        "needs_manual_upload": needs,
+        "by_source": [{"source": x["_id"] or "unknown", "count": x["count"]} for x in by_source],
+    }
