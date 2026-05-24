@@ -4,6 +4,7 @@ import { loadNicheBrands } from './utils/brand';
 import ScrollToTop from './components/ScrollToTop';
 import { TrackingProvider } from './providers/TrackingProvider';
 import PublicLayout from './layouts/PublicLayout';
+import AdminMobileNav from './components/admin/AdminMobileNav';
 
 // Eagerly loaded pages (critical for first paint)
 import Homepage from './pages/Homepage';
@@ -84,9 +85,10 @@ const LandingPage = lazy(() => import('./pages/LandingPage'));
 // Loading spinner for lazy loaded pages (delayed — only appears for slow chunk loads)
 const PageLoader = () => <DelayedLoader delay={280} />;
 
-// Admin layout wrapper (no tracking, minimal overhead)
+// Admin layout wrapper (no tracking, minimal overhead) — includes mobile hamburger nav drawer
 const AdminLayout = ({ children }) => (
   <Suspense fallback={<PageLoader />}>
+    <AdminMobileNav />
     {children}
   </Suspense>
 );

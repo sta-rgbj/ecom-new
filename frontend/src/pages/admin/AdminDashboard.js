@@ -322,16 +322,10 @@ function AdminDashboard() {
         </div>
       </aside>
 
-      {/* Mobile Header */}
-      <header className="lg:hidden fixed top-0 left-0 right-0 bg-white border-b border-gray-200 z-40 px-4 py-3">
-        <div className="flex items-center justify-between">
-          <h1 className="text-lg font-bold text-green-500">Admin</h1>
-          <button onClick={handleLogout} className="text-gray-600"><LogOut size={20} /></button>
-        </div>
-      </header>
+      {/* Mobile Header removed — replaced by global AdminMobileNav drawer in AppRouter.js */}
 
       {/* Main Content */}
-      <main className="lg:ml-64 pt-16 lg:pt-0 min-h-screen">
+      <main className="lg:ml-64 min-h-screen">
         <div className="p-6 lg:p-8">
           {/* Page Header with Refresh & Notifications */}
           <div className="flex items-center justify-between mb-8">
