@@ -495,15 +495,17 @@ export function ProductCard({ product, compact = false }) {
             </div>
           )}
 
-          {/* Product image — always fills the card image area edge-to-edge */}
-          <div className="absolute inset-0 flex items-center justify-center">
+          {/* Product image — fits entirely inside a generous uniform square frame.
+              Using object-contain (not cover) so tall bottles / wide jars aren't cropped.
+              Light off-white background gives a clean catalog look. */}
+          <div className="absolute inset-0 flex items-center justify-center p-3 sm:p-4 bg-gradient-to-br from-stone-50 via-white to-stone-50">
             {product.images?.[0] ? (
               <>
                 <img
                   src={resolveImageUrl(product.images[0])}
                   alt={product.short_name}
                   loading="lazy"
-                  className="relative z-[2] w-full h-full object-cover transition-all duration-700 ease-out group-hover:scale-[1.06]"
+                  className="relative z-[2] max-w-full max-h-full w-auto h-auto object-contain transition-all duration-700 ease-out group-hover:scale-[1.04]"
                 />
                 {/* Secondary image crossfade on hover */}
                 {product.images?.[1] && (
@@ -511,7 +513,7 @@ export function ProductCard({ product, compact = false }) {
                     src={resolveImageUrl(product.images[1])}
                     alt=""
                     loading="lazy"
-                    className="absolute inset-0 w-full h-full object-cover opacity-0 group-hover:opacity-100 transition-opacity duration-500 z-[3]"
+                    className="absolute inset-0 m-auto max-w-[88%] max-h-[88%] w-auto h-auto object-contain opacity-0 group-hover:opacity-100 transition-opacity duration-500 z-[3]"
                   />
                 )}
               </>

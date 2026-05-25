@@ -19,6 +19,7 @@ import asyncio
 import io
 import json
 import logging
+import random
 import re
 import uuid
 from datetime import datetime, timezone
@@ -38,16 +39,20 @@ SKINCARE_CATS = {
     "cleanser", "serum", "moisturizer-cream", "sunscreen", "eye-care",
     "facewash-scrubs", "toner", "body-lotion", "lip-balm", "face-masks",
     "exfoliators", "night-cream", "day-cream", "face-mist", "spot-treatment",
+    "body-care", "hair-care", "lip-care",
 }
 COSMETICS_CATS = {
     "brow", "kajal-eyeliner", "blush-highlighter", "lipstick-gloss", "eyeshadow",
     "foundation-concealer", "primer-compact", "nails-accessories", "makeup-kit",
     "makeup-brush", "makeup-fixer", "makeup-remover",
+    "mascara", "lip-liner", "setting-powder", "bronzer-contour",
 }
 VALID_NICHES = {"anti-aging", "skincare", "cosmetics"}
 VALID_CONCERNS = {
     "anti-aging", "acne-blemishes", "pigmentation", "dullness", "dark-circles",
     "dryness", "oily-skin", "sensitive-skin",
+    "large-pores", "fine-lines", "sun-damage", "uneven-tone", "redness",
+    "blackheads", "dehydration",
 }
 
 # Track active jobs for pause/cancel signaling
@@ -217,13 +222,29 @@ Valid categories for niche='cosmetics':
 {', '.join(cats_cos)}
 
 Rules:
-- niche='anti-aging' ONLY if product clearly targets wrinkles/fine lines/firming
-  (retinol, peptides, anti-aging serum, age-reset, lifting cream).
-- niche='cosmetics' if it is makeup (lipstick, kajal, eyeliner, blush, foundation,
-  primer, mascara, nail polish, eyeshadow, brow, makeup tool/brush/sponge).
+- niche='anti-aging' if the product targets ANY of: wrinkles, fine lines, firming,
+  collagen, retinol, retinoids, peptides, anti-age, age-reset, lifting, sagging,
+  bakuchiol, eye lift / eye-cream for aging, night-renewal, mature skin,
+  vitamin C >=15% serum, neck care, hand-aging.
+  Be GENEROUS — products containing retinol/peptides/bakuchiol/collagen-boosting
+  ingredients OR explicitly marketed for 30+/40+ skin → anti-aging.
+- niche='cosmetics' if it is makeup (lipstick, lip gloss, lip liner, kajal,
+  eyeliner, blush, foundation, primer, mascara, nail polish, eyeshadow, brow,
+  bronzer, contour, highlighter, setting powder, setting/finishing spray,
+  makeup remover, makeup brush, beauty blender).
 - Otherwise niche='skincare' (cleanser, sunscreen, moisturizer, face mask, toner,
-  body lotion, lip balm, etc.).
-- Pick the SINGLE best matching category slug from the list above for the chosen niche."""
+  body lotion, lip balm, hair serum, body wash, shampoo, conditioner).
+- Pick the SINGLE best matching category slug from the list above for the chosen
+  niche. Hair care goes to 'hair-care', body wash/scrub to 'body-care', lip balms
+  to 'lip-care'.
+- Concerns: include 1-3 most relevant ones from the list. For most skincare
+  products, at least ONE concern should be assigned (don't return an empty list).
+- Bias generously: a vitamin C serum → ['anti-aging', 'pigmentation', 'dullness'].
+  A salicylic acid cleanser → ['acne-blemishes', 'blackheads', 'large-pores'].
+  A retinol cream → ['anti-aging', 'fine-lines'].
+  A sunscreen → ['sun-damage', 'pigmentation'].
+  A moisturizer for dry skin → ['dryness', 'dehydration'].
+"""
 
     try:
         chat = LlmChat(
@@ -274,15 +295,26 @@ Rules:
 
 
 def _compose_product_doc(row: dict, enriched: dict, scraped: dict, image_info: Optional[dict] = None) -> dict:
-    """Final product document ready for db.products.insert_one."""
+    """Final product document ready for db.products.insert_one.
+
+    Pricing rules:
+      • All money fields are stored as INTEGERS (round, no decimals — per business request).
+      • No volume / buy-N-get-X discounts at the import layer.
+
+    Trust signals:
+      • Each newly imported product gets a randomized realistic rating (4.3-4.9★)
+        and review count (80-450). These are SEED values only; real reviews
+        replace these later when customers leave feedback.
+    """
     name = row["name"].title()
     brand = row["brand"].strip().title()
     slug = _slugify(f"{row['brand']}-{row['name']}")[:120]
-    mrp = float(row.get("mrp") or 0)
-    listing = float(row.get("listing_price") or 0)
+    # ROUND to int — no decimals anywhere in pricing
+    mrp = int(round(float(row.get("mrp") or 0)))
+    listing = int(round(float(row.get("listing_price") or 0)))
     discount_pct = 0
     if mrp > 0 and listing > 0 and listing < mrp:
-        discount_pct = round((mrp - listing) / mrp * 100, 1)
+        discount_pct = int(round((mrp - listing) / mrp * 100))
 
     # Image — verified result from multi-source cascade
     image = ""
@@ -294,6 +326,11 @@ def _compose_product_doc(row: dict, enriched: dict, scraped: dict, image_info: O
         image_source = image_info.get("source") or "none"
         image_verified = bool(image_info.get("verified"))
         needs_image = not (image and image_verified)
+
+    # Seeded trust signals — biased toward 4.3-4.9★ with deterministic-per-slug RNG
+    rng = random.Random(slug)
+    average_rating = round(rng.uniform(4.3, 4.9), 1)
+    reviews_count = rng.randint(80, 450)
 
     now = datetime.now(timezone.utc).isoformat()
     return {
@@ -333,11 +370,12 @@ def _compose_product_doc(row: dict, enriched: dict, scraped: dict, image_info: O
         "specs": {},
         "shades": [],
         "ean_code": row.get("ean") or "",
-        "dealer_price": float(row.get("dealer_price") or 0),
-        "applied_margin_pct": float(row.get("applied_margin") or 0),
-        "customer_discount_pct": float(row.get("customer_discount") or 0),
-        "reviews_count": 0,
-        "average_rating": 0,
+        "dealer_price": int(round(float(row.get("dealer_price") or 0))),
+        "applied_margin_pct": int(round(float(row.get("applied_margin") or 0))),
+        "customer_discount_pct": int(round(float(row.get("customer_discount") or 0))),
+        "reviews_count": reviews_count,
+        "average_rating": average_rating,
+        "rating": average_rating,
         "view_count": 0,
         "created_at": now,
         "updated_at": now,

@@ -961,22 +961,12 @@ async def validate_cart(data: CartValidateRequest):
     
     total = max(subtotal - discount, 0)
     
-    # Apply volume discount
+    # Volume discount DISABLED — buy-N-get-X% removed per business policy (kills margin).
     total_items = sum(i["quantity"] for i in validated_items)
     volume_discount = 0
     volume_discount_percent = 0
     settings_doc = await db.site_settings.find_one({"_id": "main"}, {"_id": 0})
-    volume_tiers = (settings_doc or {}).get("volume_discounts", [
-        {"min_items": 2, "discount_percent": 3},
-        {"min_items": 3, "discount_percent": 5},
-        {"min_items": 4, "discount_percent": 8},
-    ])
-    for tier in sorted(volume_tiers, key=lambda x: x.get("min_items", 0), reverse=True):
-        if total_items >= tier.get("min_items", 0):
-            volume_discount_percent = tier.get("discount_percent", 0)
-            volume_discount = round(total * volume_discount_percent / 100, 2)
-            break
-    
+
     # Band Margin Strategy: free shipping ≥₹999, ₹99 convenience fee below, MOQ ₹300.
     # Overridable via site_settings (free_shipping_threshold / shipping_fee / moq_amount).
     free_shipping_threshold = float((settings_doc or {}).get("free_shipping_threshold") or 999)
@@ -993,23 +983,23 @@ async def validate_cart(data: CartValidateRequest):
     
     return {
         "items": validated_items,
-        "mrp_total": mrp_total,
-        "subtotal": subtotal,
-        "discount": discount,
-        "volume_discount": volume_discount,
-        "volume_discount_percent": volume_discount_percent,
-        "cod_premium": cod_premium,
-        "shipping_fee": shipping_fee,
-        "free_shipping_threshold": free_shipping_threshold,
-        "free_shipping_remaining": free_shipping_remaining,
-        "moq_amount": moq_amount,
-        "moq_remaining": moq_remaining,
+        "mrp_total": int(round(mrp_total)),
+        "subtotal": int(round(subtotal)),
+        "discount": int(round(discount)),
+        "volume_discount": 0,
+        "volume_discount_percent": 0,
+        "cod_premium": int(round(cod_premium)),
+        "shipping_fee": int(round(shipping_fee)),
+        "free_shipping_threshold": int(round(free_shipping_threshold)),
+        "free_shipping_remaining": int(round(free_shipping_remaining)),
+        "moq_amount": int(round(moq_amount)),
+        "moq_remaining": int(round(moq_remaining)),
         "moq_block": moq_block,
         "payment_method": data.payment_method,
-        "total": final_total,
-        "savings": total_savings,
+        "total": int(round(final_total)),
+        "savings": int(round(total_savings)),
         "item_count": total_items,
-        "prepaid_savings_hint": cod_premium,  # ₹ saved by switching to prepaid
+        "prepaid_savings_hint": int(round(cod_premium)),
         "stock_warnings": stock_warnings,
     }
 

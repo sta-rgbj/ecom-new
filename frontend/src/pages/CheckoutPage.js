@@ -337,27 +337,7 @@ function CheckoutPage() {
               </div>
             </div>
 
-            {/* Volume Discount — Tappable */}
-            <div className="bg-gradient-to-r from-green-600 to-green-700 rounded-2xl p-4 text-white">
-              <p className="text-xs font-bold mb-2">Add More, Save More!</p>
-              <div className="flex gap-2">
-                {[{n:2,d:'Additional 3% OFF'},{n:3,d:'Additional 5% OFF'},{n:4,d:'Additional 8% OFF'}].map((t,i) => (
-                  <button key={i} onClick={() => {
-                    const cart = getCart();
-                    if (cart.items.length > 0 && cart.items[0].product_slug) {
-                      cart.items[0].quantity = t.n;
-                      saveCart(cart);
-                      // Re-validate cart without reload
-                      axios.post(`${API}/api/cart/validate`, { items: cart.items, payment_method: paymentMethod, coupon_code: coupon?.code })
-                        .then(res => setCartData(res.data)).catch(() => {});
-                    }
-                  }} className="bg-white/15 hover:bg-white/25 rounded-lg px-2.5 py-2 text-center flex-1 transition-colors cursor-pointer">
-                    <p className="text-xs font-bold">{t.n} items</p>
-                    <p className="text-xs opacity-80">{t.d}</p>
-                  </button>
-                ))}
-              </div>
-            </div>
+            {/* Volume / buy-more discount panel removed per business policy. */}
 
             {/* Referral Program */}
             <div className="bg-gradient-to-r from-purple-50 to-violet-50 rounded-2xl p-4 border border-purple-100">
@@ -392,7 +372,7 @@ function CheckoutPage() {
               <div className="border-t border-gray-100 pt-3 space-y-1.5 text-sm">
                 <div className="flex justify-between text-gray-400"><span>Subtotal</span><span>₹{cartData.subtotal?.toLocaleString()}</span></div>
                 {cartData.discount > 0 && <div className="flex justify-between text-green-600"><span>Coupon Discount</span><span className="font-semibold">-₹{cartData.discount}</span></div>}
-                {cartData.volume_discount > 0 && <div className="flex justify-between text-purple-600"><span>Buy More Discount ({cartData.volume_discount_percent}% off)</span><span className="font-semibold">-₹{cartData.volume_discount}</span></div>}
+                {/* Volume discount line removed */}
                 <div className="flex justify-between text-gray-400">
                   <span>Taxes &amp; Charges</span>
                   {paymentMethod === 'COD'

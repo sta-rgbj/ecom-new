@@ -467,7 +467,7 @@ function CartPage() {
                 <div className="flex justify-between text-gray-400"><span>MRP</span><span className="line-through">₹{cartData.mrp_total?.toLocaleString()}</span></div>
                 <div className="flex justify-between text-gray-700"><span>Subtotal</span><span className="font-medium">₹{cartData.subtotal?.toLocaleString()}</span></div>
                 {cartData.discount > 0 && <div className="flex justify-between text-green-600"><span>Coupon Discount</span><span>-₹{cartData.discount}</span></div>}
-                {cartData.volume_discount > 0 && <div className="flex justify-between text-purple-600"><span>Buy More Discount ({cartData.volume_discount_percent}% off)</span><span>-₹{cartData.volume_discount}</span></div>}
+                {/* Volume discount removed — no buy-more nudge on the cart summary */}
                 <div className="flex justify-between text-gray-700">
                   <span>{cartData.shipping_fee > 0 ? 'Convenience &amp; Delivery Fee' : 'Shipping'}</span>
                   {cartData.shipping_fee > 0
