@@ -1,0 +1,37 @@
+{
+  "summary": "Iteration 4 backend testing — new seed products (5 singles + 3 combos), inventory deduction on SM approval (combo deducts children only), commission expense logging (id=comm-{oid}, type=agent_commission, status=reserved) on approve, payout expense logging (id=wd-{wid}, type=agent_payout, status=paid, with transaction_ref + paid_by) on HR mark-paid, GET /api/sales-manager/withdraw-requests RBAC (SM scoped to their agents, admin sees all, telecaller 403), plus smoke regression. 13/13 new tests passed. Regression: previous iter37 suite (25/25) still passes. Total 38/38.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/sales-manager/agent-orders/{oid}/approve", "issue": "Inventory deduction uses unconditional $inc:-qty without checking current stock; combo children stock can go negative. Approval still succeeds even if stock insufficient. No backorder/oversell guard."},
+      {"endpoint": "POST /api/sales-manager/agent-orders/{oid}/approve", "issue": "Re-approving an already approved order would double-deduct stock (no idempotency guard around inventory $inc / expense upsert is correct via upsert by id, but stock is unconditionally decremented again). Consider gating inventory block by current status transition."},
+      {"endpoint": "GET /api/sales-manager/withdraw-requests", "issue": "When sales_manager user, the endpoint filters by agent.sales_manager_id matching current_user.id — verified working. However, the response shape does not embed agent name/phone; UI would need an extra fetch per row. Suggest enriching with $lookup or join on store_agents."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iteration_4_seed_inventory_expenses.py",
+    "/app/test_reports/pytest/iter4.xml"
+  ],
+  "action_items": [
+    "Optional: guard inventory deduction so stock cannot go negative (or warn on oversell).",
+    "Optional: make /approve idempotent on inventory (check prior status before $inc).",
+    "Optional: enrich /api/sales-manager/withdraw-requests rows with agent name/phone/gpay so UI doesn't need extra calls."
+  ],
+  "critical_code_review_comments": [
+    "agent_store.py is now ~1337 lines — still over the 700-line guideline. Inventory + expense logic inside _push_to_crm_orders is now ~40 lines; consider extracting `_deduct_inventory(order)` and `_log_commission_expense(order)` helpers for testability and DRY.",
+    "Inventory deduction (line 425-444) silently swallows exceptions via warning log only — failure to deduct stock would NOT block approval. For an e-commerce flow this is risky; at minimum surface the error in approval response.",
+    "Approve does not check stock availability before approval; an order can be approved that has more qty than current stock (stock goes negative). Pre-flight check recommended.",
+    "Commission `amount` reads from `agent_order.get('commission_amount', 0)` — verified populated at order create time using agent's commission_pct snapshot. Good — uses snapshot not current rate.",
+    "hr_process_withdraw (around line 1094) writes expense via upsert on `wd-{wid}` which is idempotent on retries — good.",
+    "SM withdraw-requests endpoint uses `current_user.role == 'admin'` to bypass scoping — verified. Role check via require_roles helper would be cleaner."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration_4_seed_inventory_expenses.py"],
+  "success_rate": {"backend": "100% (13/13 new + 25/25 regression = 38/38)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "admin@celestaglow.com/admin123, salesmanager@celestaglow.com/sm123, hrmanager@celestaglow.com/hr123, telecaller1@celestaglow.com/tc123, store-agent priya-influencer-3/priya123 (from /app/memory/test_credentials.md)",
+  "seed_data_creation": "Created 2 TEST_ prefixed agent_orders (TEST_Inv_Customer, TEST_Wd_Customer), 1 withdraw_request, plus comm-{oid}, wd-{wid} expense docs. ALL CLEANED UP after each test via in-test teardown (stocks restored, expenses/orders/withdraw removed). Also created 1 cod order for razorpay-verify test (not approved; remains as 'pending_approval' in agent_orders — left intentionally as it represents a rejected payment path).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iter-4 verified: seed products updated to 5 singles + 3 combos with exact names/slugs/prices; inventory deduction on combo correctly deducts ONLY children (combo stock untouched); commission and payout expenses are logged into db.expenses with correct shape. SM withdraw-requests endpoint scopes to current SM's agents, admin sees all, telecaller 403. Active agent slug remains priya-influencer-3. Test file is self-cleaning. Razorpay live keys still in store_settings (test only invalid-signature path).",
+  "rca of the issue": "N/A — no failures"
+}

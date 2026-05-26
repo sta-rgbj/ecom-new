@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 37 backend tests: Agent Sales Overhaul. All 25 tests passed (100%). Covered SM create/update agent with gpay_number + custom username/password + HR sync to hr_external_agents, windowed agent list with summary (today/last7/last30/month/all), full withdraw lifecycle (create → HR approve → mark paid → balance updates), HR reject with reason, RBAC (telecaller 403), customer track-order (privacy: commission fields stripped), product-stats sort+shape, Razorpay live order creation (real order_id from rzp_live_SRrQe6jkss6LQD), invalid signature → 400, and agent portal regression (me/stats/orders/customers).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/store-agent/withdraw-request", "issue": "After paying out a withdraw, balance check uses status==paid only (subtracted via 'paid'); status 'approved' (between approve and paid) is NOT subtracted. If HR approves but does not yet mark paid, agent could submit another request consuming the same funds. Consider including status='approved' in the paid/locked bucket."},
+      {"endpoint": "/api/sales-manager/agents (POST)", "issue": "If a custom username is taken, server silently appends '-2' suffix instead of returning 400 to user (line ~795). The 400 only fires on PATCH. Inconsistent UX – user thinks their chosen username was accepted."},
+      {"endpoint": "/api/hr/withdraw-requests/{wid}/{action}", "issue": "POST body is optional dict; if client sends no body, FastAPI sets data=None and handler does 'if data and data.get(...)' – fine, but spec says approved_at and approved_by are always set – verified present. /paid action does not validate transaction_ref is non-empty; allows empty ref."},
+      {"endpoint": "/api/store/{slug}/order (razorpay path)", "issue": "Order doc is created in agent_orders only AFTER successful razorpay order.create; if razorpay fails (502) no DB row is created – good. But on COD path, no idempotency key to prevent duplicate orders on retry."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iteration_37_agent_sales_overhaul.py",
+    "/app/test_reports/pytest/iter37.xml"
+  ],
+  "action_items": [
+    "Consider locking 'approved' withdraw amount in available-balance calc (currently only 'pending' and 'paid' deducted).",
+    "Return 400 on duplicate custom username at agent creation, mirroring PATCH behavior.",
+    "Optional: validate transaction_ref non-empty when marking paid."
+  ],
+  "critical_code_review_comments": [
+    "agent_store.py is 1215 lines — consider splitting into agent_admin.py / agent_storefront.py / agent_withdraws.py for maintainability (>700 line guideline).",
+    "Withdraw available-balance logic computed via 3 aggregation pipelines in both create + list endpoints; extract into helper _compute_agent_balance(agent_id) to DRY.",
+    "Razorpay key_secret comparison/use should never appear in any response (verified masked in admin settings GET — good).",
+    "track-order does not rate-limit; public endpoint accepting phone — add basic throttle to prevent enumeration."
+  ],
+  "updated_files": ["/app/backend/tests/test_iteration_37_agent_sales_overhaul.py"],
+  "success_rate": {"backend": "100% (25/25)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "Used admin/sm/hr/telecaller/store-agent (priya-influencer-3/priya123) from /app/memory/test_credentials.md",
+  "seed_data_creation": "Created TEST_ prefixed store_agents, agent_orders, withdraw_requests rows during test runs; all cleaned up in fixture teardown / try-finally. hr_external_agents row for the TEST agent is also deleted on teardown.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Razorpay live keys (rzp_live_SRrQe6jkss6LQD) are configured in store_settings. The /api/store/{slug}/order endpoint successfully creates a real Razorpay order. agent_store.py mounts under /api prefix. priya-influencer-3 is a stable test agent; do not delete. hr_external_agents collection is the HR sync target. Withdraw lifecycle: pending → approved → paid (or rejected). All 25 tests pass cleanly in <2s.",
+  "rca of the issue": "N/A — no failing tests."
+}

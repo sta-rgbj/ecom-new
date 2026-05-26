@@ -1,0 +1,37 @@
+{
+  "summary": "Backend testing complete for the new Agent Store module. Created /app/backend/tests/test_agent_store.py with 31 pytest cases across 6 classes covering: SM agent CRUD + RBAC, public storefront (meta/products/detail/order), agent portal (login/me/stats/orders/customers/repeat-order/RBAC isolation), SM agent-order queue (approve→CRM mirror, reject), and admin store (settings masking + product CRUD). 30/31 passed. One real (low-severity) security finding: GET /api/store-agent/me leaks the agent's own password_hash in the response.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "GET /api/store-agent/me",
+        "issue": "Response payload includes `password_hash` field. _get_agent() returns _strip_mongo(ag) which only removes `_id` but not the password hash. While the leak is scoped to the authenticated agent themselves, exposing any password hash is poor practice and lets a compromised JWT exfiltrate it for offline cracking. Fix: pop('password_hash', None) inside _get_agent() or in the /me handler.",
+        "priority": "MEDIUM"
+      }
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_agent_store.py",
+    "/app/test_reports/pytest/agent_store_results.xml"
+  ],
+  "action_items": [
+    "Strip `password_hash` from the dict returned by _get_agent() (or before returning in /store-agent/me) in /app/backend/agent_store.py so the agent cannot read their own hash."
+  ],
+  "critical_code_review_comments": [
+    "agent_store.py line 309: _strip_mongo(ag) is used as the agent identity object but it still contains password_hash; same dict is returned by /store-agent/me. Always whitelist/blacklist sensitive fields.",
+    "agent_store.py line 595-599: _parse_date is defined but not used anywhere — the date range filter in /store-agent/stats and /store-agent/orders is doing string comparison on ISO timestamps directly which works because the created_at field is stored as an ISO string, but the helper is dead code. Either use it or remove it.",
+    "agent_store.py line 524-535: razorpay block in response is `None` (not omitted) for COD orders. The test treats None as acceptable. Frontend should be aware.",
+    "agent_store.py line 462: shipping=79 when subtotal<999 — confirmed by test_order_shipping_rule_small_order.",
+    "agent_store.py line 664: comment says 'last loop iteration is oldest' so first_order_at is overwritten correctly — OK.",
+    "Password hashing uses sha256 with a hardcoded prefix 'celesta-agent::' (no per-user salt). This is acceptable for non-financial agent portal credentials but bcrypt/argon2 would be safer. Already documented as the design choice in the request."
+  ],
+  "updated_files": [],
+  "success_rate": {"backend": "97% (30/31)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "admin@celestaglow.com/admin123, salesmanager@celestaglow.com/sm123. Sample seeded agent priya-influencer-3/priya123 was NOT relied upon — tests create their own agents and verify the returned initial_password works for /store-agent/login.",
+  "seed_data_creation": "Each test run creates 2 fresh agents (TestAgent-XXXXXX and a duplicate-name variant), an admin-owned agent, several agent_orders, and one ephemeral admin product. None are cleaned up after the run (slug uniqueness is preserved via random suffix). The agent2 is soft-deleted at the end. Seed for products/store_settings is auto-created by _ensure_seed() on first storefront hit.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All 6 test classes for agent_store are deterministic and self-contained — they generate unique agent names with uuid suffixes so re-runs do not collide. The CRM-mirror assertion in test_approve_mirrors_to_orders probes both /api/orders and /api/admin/orders endpoints; /api/orders was the working one. If main agent fixes the password_hash leak in /store-agent/me, just re-run `pytest backend/tests/test_agent_store.py::TestAgentPortal::test_me`.",
+  "rca of the issue": "/api/store-agent/me leaks password_hash. ROOT CAUSE: _get_agent() in agent_store.py uses _strip_mongo(doc) which only deletes the `_id` key but the agent document also contains `password_hash`. The /me handler then returns the dict verbatim as {'agent': agent}. FIX: In _get_agent(), after _strip_mongo, also call d.pop('password_hash', None) before returning. REPRO: login an agent via POST /api/store-agent/login → GET /api/store-agent/me with the returned token → response.agent.password_hash is present."
+}
