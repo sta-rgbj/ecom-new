@@ -1,30 +1,39 @@
-"""Admin store settings + product CRUD + admin image upload. Extracted from agent_store.py."""
-from fastapi import HTTPException, Depends, UploadFile, File
-from fastapi.responses import JSONResponse
+"""Admin store settings + product CRUD + admin image upload.
+Mirrors the inline behavior from agent_store.py exactly:
+  - settings PUT validates carousel/FAQs/public_base_url
+  - settings GET masks razorpay_key_secret
+  - product CRUD generates unique slug (c-/p- prefix by combo flag)
+  - upload endpoint at /admin/upload (5 MB cap, jpg/png/webp/gif/avif)
+  - includes admin_list_all_agents at /admin/store/agents
+"""
 import uuid
 import os
-import shutil
+import pathlib
 
-
-UPLOAD_DIR = "/app/backend/uploads/store"
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+from fastapi import HTTPException, Depends, UploadFile, File
 
 
 def register(router, db, get_current_user, helpers):
     now = helpers["now"]
     strip_mongo = helpers["strip_mongo"]
     ensure_admin = helpers["ensure_admin"]
+    slugify = helpers["slugify"]
+    ensure_seed = helpers["ensure_seed"]
     validate_carousel_images = helpers["validate_carousel_images"]
     validate_faqs = helpers["validate_faqs"]
     DEFAULT_STORE_SETTINGS = helpers["DEFAULT_STORE_SETTINGS"]
 
-    # ----------------------------------------------------------- STORE SETTINGS
+    # ------------------------------------------------------------- STORE SETTINGS
     @router.get("/admin/store/settings")
     async def admin_get_store_settings(current_user: dict = Depends(get_current_user)):
         ensure_admin(current_user)
-        doc = await db.store_settings.find_one({"_id": "store_settings"}) or {}
-        merged = {**DEFAULT_STORE_SETTINGS, **{k: v for k, v in doc.items() if k != "_id"}}
-        return {"settings": merged}
+        s = await db.store_settings.find_one({"_id": "store_settings"}) or dict(DEFAULT_STORE_SETTINGS)
+        out = strip_mongo(s)
+        # Mask secret for display
+        if out.get("razorpay_key_secret"):
+            out["razorpay_key_secret_masked"] = "•" * 8 + out["razorpay_key_secret"][-4:]
+            out["razorpay_key_secret"] = ""
+        return {"settings": out}
 
     @router.put("/admin/store/settings")
     async def admin_update_store_settings(data: dict, current_user: dict = Depends(get_current_user)):
@@ -32,8 +41,10 @@ def register(router, db, get_current_user, helpers):
         allowed = {"razorpay_key_id", "razorpay_key_secret", "razorpay_enabled", "cod_enabled",
                    "hero_title", "hero_subtitle", "hero_cta", "hero_image",
                    "announcement_bar", "trust_badges", "offer_banner", "founder_note", "testimonials",
-                   "home_carousel_images", "home_faqs", "product_faqs", "public_base_url"}
+                   "home_carousel_images", "home_faqs", "product_faqs", "public_base_url",
+                   "bottom_banner_image", "bottom_banner_caption"}
         updates = {k: v for k, v in (data or {}).items() if k in allowed}
+        # Don't overwrite the secret with empty string
         if "razorpay_key_secret" in updates and not updates["razorpay_key_secret"]:
             updates.pop("razorpay_key_secret")
         if "home_carousel_images" in updates:
@@ -47,6 +58,13 @@ def register(router, db, get_current_user, helpers):
             if url and not (url.startswith("http://") or url.startswith("https://")):
                 raise HTTPException(400, "public_base_url must start with http:// or https://")
             updates["public_base_url"] = url
+        if "bottom_banner_image" in updates:
+            v = (updates["bottom_banner_image"] or "").strip()
+            if v and len(v) > 500:
+                raise HTTPException(400, "bottom_banner_image URL must be ≤ 500 chars")
+            updates["bottom_banner_image"] = v
+        if "bottom_banner_caption" in updates:
+            updates["bottom_banner_caption"] = (updates["bottom_banner_caption"] or "").strip()[:300]
         if updates:
             await db.store_settings.update_one(
                 {"_id": "store_settings"},
@@ -55,27 +73,37 @@ def register(router, db, get_current_user, helpers):
             )
         return {"ok": True}
 
-    # ----------------------------------------------------------- PRODUCT CRUD
+    # ------------------------------------------------------------- PRODUCT CRUD
     @router.get("/admin/store/products")
     async def admin_list_products(current_user: dict = Depends(get_current_user)):
         ensure_admin(current_user)
+        await ensure_seed()
         out = []
-        async for p in db.store_products.find().sort("created_at", -1):
+        async for p in db.store_products.find().sort([("is_combo", 1), ("name", 1)]):
             out.append(strip_mongo(p))
         return {"products": out}
 
     @router.post("/admin/store/products")
     async def admin_create_product(data: dict, current_user: dict = Depends(get_current_user)):
         ensure_admin(current_user)
-        if not data.get("name"):
-            raise HTTPException(400, "Product name is required")
+        name = (data.get("name") or "").strip()
+        if not name:
+            raise HTTPException(400, "Name is required")
+        slug_base = slugify(name)
+        slug = slug_base
+        i = 1
+        while await db.store_products.find_one({"slug": slug}):
+            i += 1
+            slug = f"{slug_base}-{i}"
+        is_combo = bool(data.get("is_combo"))
         doc = {
-            "id": "prod-" + uuid.uuid4().hex[:8],
-            "name": data["name"].strip(),
+            "id": ("c-" if is_combo else "p-") + uuid.uuid4().hex[:8],
+            "slug": slug,
+            "name": name,
             "tagline": data.get("tagline", ""),
             "short_desc": data.get("short_desc", ""),
             "long_desc": data.get("long_desc", ""),
-            "ingredients": data.get("ingredients", ""),
+            "ingredients": data.get("ingredients") or [],
             "how_to_use": data.get("how_to_use", ""),
             "benefits": data.get("benefits") or [],
             "price": int(data.get("price", 0) or 0),
@@ -85,7 +113,7 @@ def register(router, db, get_current_user, helpers):
             "badges": data.get("badges") or [],
             "size": data.get("size", ""),
             "faqs": data.get("faqs") or [],
-            "is_combo": bool(data.get("is_combo")),
+            "is_combo": is_combo,
             "combo_items": data.get("combo_items") or [],
             "stock": int(data.get("stock", 100) or 100),
             "active": bool(data.get("active", True)),
@@ -95,7 +123,7 @@ def register(router, db, get_current_user, helpers):
             "updated_at": now(),
         }
         await db.store_products.insert_one(doc)
-        return {"product": strip_mongo(doc)}
+        return {"product": {k: v for k, v in doc.items() if k != "_id"}}
 
     @router.put("/admin/store/products/{pid}")
     async def admin_update_product(pid: str, data: dict, current_user: dict = Depends(get_current_user)):
@@ -104,6 +132,9 @@ def register(router, db, get_current_user, helpers):
                    "price", "mrp", "image", "gallery", "badges", "size", "faqs", "is_combo", "combo_items",
                    "stock", "active", "rating", "review_count"}
         updates = {k: v for k, v in (data or {}).items() if k in allowed}
+        if "price" in updates: updates["price"] = int(updates["price"] or 0)
+        if "mrp" in updates: updates["mrp"] = int(updates["mrp"] or 0)
+        if "stock" in updates: updates["stock"] = int(updates["stock"] or 0)
         if updates:
             updates["updated_at"] = now()
             await db.store_products.update_one({"id": pid}, {"$set": updates})
@@ -115,15 +146,34 @@ def register(router, db, get_current_user, helpers):
         await db.store_products.delete_one({"id": pid})
         return {"ok": True}
 
-    # ----------------------------------------------------------- IMAGE UPLOAD
-    @router.post("/admin/store/upload-image")
-    async def admin_upload_image(file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
+    @router.get("/admin/store/agents")
+    async def admin_list_all_agents(current_user: dict = Depends(get_current_user)):
         ensure_admin(current_user)
-        if not file.content_type or not file.content_type.startswith("image/"):
-            raise HTTPException(400, "Only image files are allowed")
-        ext = (file.filename or "img").split(".")[-1][:6].lower() or "png"
-        name = f"{uuid.uuid4().hex[:12]}.{ext}"
-        dest = os.path.join(UPLOAD_DIR, name)
-        with open(dest, "wb") as f:
-            shutil.copyfileobj(file.file, f)
-        return JSONResponse({"url": f"/api/store-assets/{name}", "filename": name})
+        out = []
+        async for a in db.store_agents.find().sort("created_at", -1):
+            d = strip_mongo(a)
+            d.pop("password_hash", None)
+            out.append(d)
+        return {"agents": out}
+
+    # ------------------------------------------------------------- IMAGE UPLOAD
+    @router.post("/admin/upload")
+    async def admin_upload_image(
+        file: UploadFile = File(...),
+        current_user: dict = Depends(get_current_user),
+    ):
+        ensure_admin(current_user)
+        allowed = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
+        ext = os.path.splitext(file.filename or "")[1].lower()
+        if ext not in allowed:
+            raise HTTPException(400, f"File type {ext} not allowed. Use JPG/PNG/WEBP/GIF/AVIF.")
+        data = await file.read()
+        if len(data) > 5 * 1024 * 1024:
+            raise HTTPException(400, "Image must be smaller than 5 MB")
+        uploads_dir = pathlib.Path(__file__).parent.parent / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = f"img-{uuid.uuid4().hex[:12]}{ext}"
+        fp = uploads_dir / safe_name
+        with open(fp, "wb") as f:
+            f.write(data)
+        return {"url": f"/api/uploads/{safe_name}", "filename": safe_name, "size": len(data)}

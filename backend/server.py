@@ -5888,7 +5888,8 @@ async def log_hiring_candidate(data: dict, current_user: dict = Depends(get_curr
              "created_by_role": current_user.get('role',''),
              "created_at": datetime.now(timezone.utc).isoformat()}
     await db.hiring_candidates.insert_one(entry); entry.pop("_id", None)
-    return {"entry": entry}
+    # Normalized response: {candidate, entry} — `entry` retained for backwards compat
+    return {"candidate": entry, "entry": entry}
 
 @api_router.get("/hiring/candidates")
 async def get_hiring_candidates(request: Request, current_user: dict = Depends(get_current_user)):
@@ -5970,15 +5971,28 @@ async def bulk_delete_hiring_candidates(data: dict, current_user: dict = Depends
     ids = data.get("ids") or []
     if not isinstance(ids, list) or not ids:
         raise HTTPException(status_code=400, detail="ids list is required")
-    # Don't allow deletion of already-hired candidates via bulk path
-    cursor = db.hiring_candidates.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "status": 1})
-    deletable = [c["id"] async for c in cursor if c.get("status") != "hired"]
-    skipped = len(ids) - len(deletable)
+    # Differentiate not_found vs hired_skipped vs deletable
+    existing = []
+    async for c in db.hiring_candidates.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "status": 1}):
+        existing.append(c)
+    existing_ids = {c["id"] for c in existing}
+    not_found = [i for i in ids if i not in existing_ids]
+    hired_skipped = [c["id"] for c in existing if c.get("status") == "hired"]
+    deletable = [c["id"] for c in existing if c.get("status") != "hired"]
     if not deletable:
-        return {"deleted": 0, "skipped": skipped, "message": "Nothing deletable (already-hired candidates are protected)"}
+        msg_parts = []
+        if hired_skipped: msg_parts.append(f"{len(hired_skipped)} already-hired (protected)")
+        if not_found: msg_parts.append(f"{len(not_found)} not found")
+        msg = "Nothing deletable" + (": " + ", ".join(msg_parts) if msg_parts else "")
+        return {"deleted": 0, "skipped": len(ids), "hired_skipped": len(hired_skipped), "not_found": len(not_found), "message": msg}
     r = await db.hiring_candidates.delete_many({"id": {"$in": deletable}})
     await db.hr_call_logs.update_many({"linked_candidate_id": {"$in": deletable}}, {"$set": {"linked_candidate_id": "", "linked_candidate_name": ""}})
-    return {"deleted": r.deleted_count, "skipped": skipped, "message": f"Deleted {r.deleted_count} candidate(s)" + (f" · {skipped} skipped (hired)" if skipped else "")}
+    bits = [f"Deleted {r.deleted_count}"]
+    if hired_skipped: bits.append(f"{len(hired_skipped)} skipped (hired)")
+    if not_found: bits.append(f"{len(not_found)} not found")
+    return {"deleted": r.deleted_count, "skipped": len(hired_skipped) + len(not_found),
+            "hired_skipped": len(hired_skipped), "not_found": len(not_found),
+            "message": " · ".join(bits)}
 
 # Forward candidate to a specific manager (SM/DM)
 @api_router.post("/hiring/forward/{cid}")

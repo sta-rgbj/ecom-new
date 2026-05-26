@@ -1,0 +1,36 @@
+{
+  "summary": "Iteration 40 backend testing — refactor wire-in verification (coupons/hr_agents/store_admin modules) + 3 polish items + new bottom_banner settings. All 23 new tests pass and all 61 iter-38+iter-39 regression tests still pass (84/84 = 100%). agent_store.py shrank from 1678 → 1349 lines (~330 lines moved to store_modules/*).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iteration_40_refactor_wirein.py",
+    "/app/test_reports/pytest/iter40.xml",
+    "/app/test_reports/pytest/iter40_full.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Refactor is clean: store_modules/{coupons,hr_agents,store_admin}.py total 405 lines; agent_store.py reduced from 1678 → 1349. evaluate_coupon is module-level in coupons.py and re-exposed via helpers['evaluate_coupon'] so /order in agent_store.py can call it — this dependency-injection pattern works but is implicit. Consider importing evaluate_coupon directly in agent_store.py (`from .store_modules.coupons import evaluate_coupon`) to make the dependency explicit and avoid relying on register() ordering.",
+  "agent_store.py is still 1349 lines after the split — could be further decomposed (e.g., /order checkout flow, public storefront read endpoints, reviews/QnA, dashboard summaries) into separate modules.",
+    "Polish-item fix for PUT /coupons/{cid} partial cross-validate is correct: it fetches the existing doc when only one of valid_from/valid_to is supplied. Confirmed: only-valid_from later than stored valid_to → 400; only-valid_to earlier than stored valid_from → 400; in-range partial → 200.",
+    "bulk-delete differentiates not_found vs hired_skipped (line ~5979-5994). Both counts surface in response and message text. Confirmed.",
+    "POST /hiring/candidates returns {candidate: entry, entry: entry} — note both keys reference the SAME dict (not deep-copied). Safe since immutable response, but minor code-smell.",
+    "/admin/upload endpoint is registered inside store_admin.py but the route is /admin/upload (no /store/ prefix). The mount point looks correct via router prefix. Verified working for png + reject for txt.",
+    "bottom_banner_image enforces ≤500 chars; bottom_banner_caption is trimmed and silently truncated to 300 chars (no 400). Trimming-only behavior is documented in store_admin.py:67 — consistent with similar caption handlers."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration_40_refactor_wirein.py (new, 23 tests)"
+  ],
+  "success_rate": {
+    "backend": "100% (23/23 new + 61/61 regression = 84/84)",
+    "frontend": "not tested (backend-only request)"
+  },
+  "test_credentials": "admin@celestaglow.com/admin123, hrmanager@celestaglow.com/hr123, salesmanager@celestaglow.com/sm123, finance@celestaglow.com/fin123. HR delete pwd: hr@celestaglow.com. Finance delete pwd: finance@celestaglow.com. Master: XYCDF6F@123. Store slug: muhammed-shahad.",
+  "seed_data_creation": "Created/deleted TEST_ prefixed: store coupons (TEST_RF_*, TEST_DUP_*, TEST_VAL_*, TEST_PART_*) — all deleted; store products (TEST_P_*, TEST_C_*, TEST_SLUG_*, TEST_UPD_*) — all deleted; hiring candidates (TEST_RF_CAND_*, TEST_BD_*) — bulk-deleted via master pwd. Bottom_banner settings: set and then cleared (banner_image='', caption=''). Razorpay key_secret left as 'live_secret_ABCD1234' from masking test (admin can override). Uploaded one 1x1 test.png to /api/uploads/img-* (harmless artifact).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Refactor wire-in is fully verified. All 84 tests across iter-38/39/40 pass. Polish items confirmed: (1) bulk-delete returns differentiated hired_skipped + not_found counts, (2) POST /hiring/candidates returns both 'candidate' (new) and 'entry' (back-compat), (3) PUT /coupons/{cid} partial-update cross-validates valid_from/valid_to against stored values. New settings bottom_banner_image (≤500 chars, 400 if exceeded) + bottom_banner_caption (trimmed to 300) are wired through GET /api/store/{slug}/meta. Refactor moved ~330 lines from agent_store.py to store_modules/{coupons,hr_agents,store_admin}.py; agent_store.py is now 1349 lines. evaluate_coupon is imported via helpers dict — consider direct import for explicitness.",
+  "rca of the issue": "No bugs found this iteration. Both minor issues flagged in iteration_5 have been addressed: (a) bulk-delete now differentiates not_found vs hired_skipped, (b) POST /hiring/candidates now returns both candidate + entry keys, (c) PUT /coupons partial cross-validation now fetches existing doc. New bottom_banner_image/caption settings work end-to-end (admin PUT → admin GET → public /store/{slug}/meta)."
+}

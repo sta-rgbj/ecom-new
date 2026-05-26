@@ -345,6 +345,25 @@ function StoreHome({ slug, meta, products }) {
       {/* AUTO-ROTATING IMAGE CAROUSEL (admin-managed) */}
       <HomeImageCarousel images={meta?.settings?.home_carousel_images} brandImage={meta?.settings?.hero_image} brandTitle={meta?.settings?.hero_title}/>
 
+      {/* BOTTOM BANNER IMAGE (admin-managed, above Real Results) */}
+      {meta?.settings?.bottom_banner_image && (
+        <section className="max-w-2xl mx-auto px-4 pb-4" data-testid="bottom-banner-section">
+          <div className="relative rounded-[20px] overflow-hidden aspect-[16/9] bg-[#F9FAFB]">
+            <img
+              src={meta.settings.bottom_banner_image}
+              alt={meta.settings.bottom_banner_caption || "Celesta Glow"}
+              className="absolute inset-0 w-full h-full object-cover"
+              data-testid="bottom-banner-img"
+            />
+            {meta.settings.bottom_banner_caption && (
+              <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent p-4">
+                <p className="text-white text-[13px] font-medium" data-testid="bottom-banner-caption">{meta.settings.bottom_banner_caption}</p>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* TESTIMONIALS */}
       <section className="max-w-2xl mx-auto px-4 pb-6">
         <div className="bg-[#F9FAFB] rounded-[20px] p-5">
@@ -628,7 +647,7 @@ function FloatingReviews({ productName }) {
       </div>
       {/* Marquee (scrolling) row */}
       <div className="overflow-hidden">
-        <div className="flex gap-3 animate-[marquee_28s_linear_infinite] w-max">
+        <div className="flex gap-3 marquee-track w-max">
           {[...reviews, ...reviews].map((r, i) => (
             <div key={i} className="w-[260px] shrink-0 bg-white border border-[#E5E7EB] rounded-2xl p-4 shadow-sm" data-testid={`floating-review-${i}`}>
               <div className="flex mb-1.5">{[...Array(r.rating)].map((_, j) => <Star key={j} className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]"/>)}</div>

@@ -17,6 +17,10 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, timedelta
 import uuid, secrets, hashlib, hmac, re, logging, os, pathlib
 
+from store_modules.coupons import evaluate_coupon, register as register_coupons
+from store_modules.hr_agents import register as register_hr_agents
+from store_modules.store_admin import register as register_store_admin
+
 logger = logging.getLogger("agent_store")
 
 
@@ -610,7 +614,7 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
             if not coupon_doc:
                 coupon_reason = "Invalid coupon code"
             else:
-                res = _evaluate_coupon(coupon_doc, subtotal)
+                res = evaluate_coupon(coupon_doc, subtotal)
                 if res["ok"]:
                     discount = int(res["discount"])
                     coupon_applied = True
@@ -1219,77 +1223,6 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         return {"ok": True}
 
     # =========================================================================
-    # HR — EXTERNAL AGENTS DIRECTORY (sync from SM agent creation)
-    # =========================================================================
-    @router.get("/hr/external-agents")
-    async def hr_list_external_agents(current_user: dict = Depends(get_current_user)):
-        if current_user.get("role") not in ("admin", "hr_manager"):
-            raise HTTPException(403, "HR / Admin only")
-        out = []
-        async for a in db.hr_external_agents.find().sort("created_at", -1):
-            d = _strip_mongo(a)
-            # Mark whether they're already in the formal employee directory (db.agents)
-            if d.get("agent_id"):
-                emp = await db.agents.find_one({"agent_id": d["agent_id"]})
-                d["added_to_employees"] = bool(emp) or bool(d.get("added_to_employees"))
-            out.append(d)
-        return {"agents": out}
-
-    @router.post("/hr/external-agents/{agent_id}/add-to-employees")
-    async def hr_add_agent_to_employees(agent_id: str, data: dict = None, current_user: dict = Depends(get_current_user)):
-        if current_user.get("role") not in ("admin", "hr_manager"):
-            raise HTTPException(403, "HR / Admin only")
-        ext = await db.hr_external_agents.find_one({"agent_id": agent_id})
-        if not ext:
-            raise HTTPException(404, "External agent not found")
-        existing = await db.agents.find_one({"agent_id": agent_id})
-        if existing:
-            await db.hr_external_agents.update_one(
-                {"agent_id": agent_id},
-                {"$set": {"added_to_employees": True, "employee_user_id": existing.get("id"), "added_at": _now()}}
-            )
-            return {"ok": True, "user_id": existing.get("id"), "already_existed": True}
-        uid = "agent-" + uuid.uuid4().hex[:8]
-        commission_pct = float(ext.get("commission_pct", 10) or 10)
-        salary = int((data or {}).get("salary", 0) or 0)
-        phone = ext.get("phone", "")
-        agent_doc = {
-            "id": uid,
-            "agent_id": agent_id,
-            "name": ext.get("name", ""),
-            "email": ext.get("email") or f"{(phone or uid)}@celestaglow.com",
-            "phone": phone,
-            "password": "agent" + (phone[-4:] if phone else "1234"),
-            "designation": ext.get("designation", "agent"),
-            "commission_pct": commission_pct,
-            "region": ext.get("region", ""),
-            "district": ext.get("region", ""),
-            "area": "",
-            "gpay_number": ext.get("gpay_number", ""),
-            "upi_id": ext.get("gpay_number", ""),
-            "managed_by": ext.get("sales_manager_id"),
-            "sales_manager_id": ext.get("sales_manager_id"),
-            "sales_manager_name": ext.get("sales_manager_name"),
-            "salary": salary,
-            "incentive": 0,
-            "commission_earned": 0,
-            "total_sales": 0,
-            "status": "active",
-            "inventory": {},
-            "added_by": current_user.get("id"),
-            "added_by_name": current_user.get("name"),
-            "added_by_role": current_user.get("role"),
-            "created_at": _now(),
-            "source": "external_agent",
-        }
-        await db.agents.insert_one(agent_doc)
-        await db.hr_external_agents.update_one(
-            {"agent_id": agent_id},
-            {"$set": {"added_to_employees": True, "employee_user_id": uid, "added_at": _now()}}
-        )
-        return {"ok": True, "user_id": uid, "agent": {k: v for k, v in agent_doc.items() if k not in ("password", "_id")}}
-
-    # =========================================================================
     # CUSTOMER TRACK ORDER  (no auth — by phone + optional order id)
     # =========================================================================
     @router.post("/store/track-order")
@@ -1390,288 +1323,27 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         )
         return {"ok": True}
 
+
     # =========================================================================
-    # ADMIN — STORE SETTINGS + PRODUCT CRUD
+    # WIRE-IN: extracted store modules (coupons, hr_agents, store_admin)
     # =========================================================================
     def _ensure_admin(user):
         if user.get("role") != "admin":
             raise HTTPException(403, "Admin only")
 
-    @router.get("/admin/store/settings")
-    async def admin_get_store_settings(current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        s = await db.store_settings.find_one({"_id": "store_settings"}) or dict(DEFAULT_STORE_SETTINGS)
-        out = _strip_mongo(s)
-        # Mask secret for display
-        if out.get("razorpay_key_secret"):
-            out["razorpay_key_secret_masked"] = "•" * 8 + out["razorpay_key_secret"][-4:]
-            out["razorpay_key_secret"] = ""
-        return {"settings": out}
-
-    @router.put("/admin/store/settings")
-    async def admin_update_store_settings(data: dict, current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        allowed = {"razorpay_key_id", "razorpay_key_secret", "razorpay_enabled", "cod_enabled",
-                   "hero_title", "hero_subtitle", "hero_cta", "hero_image",
-                   "announcement_bar", "trust_badges", "offer_banner", "founder_note", "testimonials",
-                   "home_carousel_images", "home_faqs", "product_faqs", "public_base_url"}
-        updates = {k: v for k, v in (data or {}).items() if k in allowed}
-        # Don't overwrite the secret with empty string
-        if "razorpay_key_secret" in updates and not updates["razorpay_key_secret"]:
-            updates.pop("razorpay_key_secret")
-        # Validate carousel + FAQs
-        if "home_carousel_images" in updates:
-            updates["home_carousel_images"] = _validate_carousel_images(updates["home_carousel_images"])
-        if "home_faqs" in updates:
-            updates["home_faqs"] = _validate_faqs(updates["home_faqs"], "home_faqs")
-        if "product_faqs" in updates:
-            updates["product_faqs"] = _validate_faqs(updates["product_faqs"], "product_faqs")
-        # Sanitise public_base_url
-        if "public_base_url" in updates:
-            url = (updates["public_base_url"] or "").strip().rstrip("/")
-            if url and not (url.startswith("http://") or url.startswith("https://")):
-                raise HTTPException(400, "public_base_url must start with http:// or https://")
-            updates["public_base_url"] = url
-        if updates:
-            await db.store_settings.update_one(
-                {"_id": "store_settings"},
-                {"$set": {**updates, "updated_at": _now()}},
-                upsert=True,
-            )
-        return {"ok": True}
-
-    @router.get("/admin/store/products")
-    async def admin_list_products(current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        await _ensure_seed()
-        out = []
-        async for p in db.store_products.find().sort([("is_combo", 1), ("name", 1)]):
-            out.append(_strip_mongo(p))
-        return {"products": out}
-
-    @router.post("/admin/store/products")
-    async def admin_create_product(data: dict, current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        name = (data.get("name") or "").strip()
-        if not name:
-            raise HTTPException(400, "Name is required")
-        slug_base = _slugify(name)
-        slug = slug_base
-        i = 1
-        while await db.store_products.find_one({"slug": slug}):
-            i += 1
-            slug = f"{slug_base}-{i}"
-        doc = {
-            "id": ("c-" if data.get("is_combo") else "p-") + uuid.uuid4().hex[:8],
-            "slug": slug,
-            "name": name,
-            "tagline": data.get("tagline", ""),
-            "short_desc": data.get("short_desc", ""),
-            "long_desc": data.get("long_desc", ""),
-            "ingredients": data.get("ingredients") or [],
-            "how_to_use": data.get("how_to_use", ""),
-            "benefits": data.get("benefits") or [],
-            "price": int(data.get("price", 0) or 0),
-            "mrp": int(data.get("mrp", 0) or 0),
-            "image": data.get("image", ""),
-            "gallery": data.get("gallery") or [],
-            "badges": data.get("badges") or [],
-            "size": data.get("size", ""),
-            "faqs": data.get("faqs") or [],
-            "is_combo": bool(data.get("is_combo")),
-            "combo_items": data.get("combo_items") or [],
-            "stock": int(data.get("stock", 100) or 100),
-            "active": bool(data.get("active", True)),
-            "rating": float(data.get("rating", 4.8) or 4.8),
-            "review_count": int(data.get("review_count", 0) or 0),
-            "created_at": _now(),
-            "updated_at": _now(),
-        }
-        await db.store_products.insert_one(doc)
-        return {"product": {k: v for k, v in doc.items() if k != "_id"}}
-
-    @router.put("/admin/store/products/{pid}")
-    async def admin_update_product(pid: str, data: dict, current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        allowed = {"name", "tagline", "short_desc", "long_desc", "ingredients", "how_to_use", "benefits",
-                   "price", "mrp", "image", "gallery", "badges", "size", "faqs", "is_combo", "combo_items",
-                   "stock", "active", "rating", "review_count"}
-        updates = {k: v for k, v in (data or {}).items() if k in allowed}
-        if "price" in updates: updates["price"] = int(updates["price"] or 0)
-        if "mrp" in updates: updates["mrp"] = int(updates["mrp"] or 0)
-        if "stock" in updates: updates["stock"] = int(updates["stock"] or 0)
-        if updates:
-            updates["updated_at"] = _now()
-            await db.store_products.update_one({"id": pid}, {"$set": updates})
-        return {"ok": True}
-
-    @router.delete("/admin/store/products/{pid}")
-    async def admin_delete_product(pid: str, current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        await db.store_products.delete_one({"id": pid})
-        return {"ok": True}
-
-    @router.get("/admin/store/agents")
-    async def admin_list_all_agents(current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        out = []
-        async for a in db.store_agents.find().sort("created_at", -1):
-            d = _strip_mongo(a)
-            d.pop("password_hash", None)
-            out.append(d)
-        return {"agents": out}
-
-    # =========================================================================
-    # ADMIN — DIRECT IMAGE UPLOAD (local storage)
-    # =========================================================================
-    @router.post("/admin/upload")
-    async def admin_upload_image(
-        file: UploadFile = File(...),
-        current_user: dict = Depends(get_current_user),
-    ):
-        _ensure_admin(current_user)
-        allowed = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
-        ext = os.path.splitext(file.filename or "")[1].lower()
-        if ext not in allowed:
-            raise HTTPException(400, f"File type {ext} not allowed. Use JPG/PNG/WEBP/GIF/AVIF.")
-        data = await file.read()
-        if len(data) > 5 * 1024 * 1024:
-            raise HTTPException(400, "Image must be smaller than 5 MB")
-        uploads_dir = pathlib.Path(__file__).parent / "uploads"
-        uploads_dir.mkdir(parents=True, exist_ok=True)
-        safe_name = f"img-{uuid.uuid4().hex[:12]}{ext}"
-        fp = uploads_dir / safe_name
-        with open(fp, "wb") as f:
-            f.write(data)
-        return {"url": f"/api/uploads/{safe_name}", "filename": safe_name, "size": len(data)}
-
-    # =========================================================================
-    # ADMIN — COUPONS  (CRUD)  +  PUBLIC — VALIDATE COUPON
-    # =========================================================================
-    @router.get("/admin/store/coupons")
-    async def admin_list_coupons(current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        out = []
-        async for c in db.store_coupons.find().sort("created_at", -1):
-            out.append(_strip_mongo(c))
-        return {"coupons": out}
-
-    @router.post("/admin/store/coupons")
-    async def admin_create_coupon(data: dict, current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        code = (data.get("code") or "").strip().upper()
-        if not code:
-            raise HTTPException(400, "Coupon code is required")
-        if await db.store_coupons.find_one({"code": code}):
-            raise HTTPException(400, f"Coupon '{code}' already exists")
-        discount_type = (data.get("discount_type") or "flat").lower()
-        if discount_type not in ("flat", "percent"):
-            raise HTTPException(400, "discount_type must be 'flat' or 'percent'")
-        valid_from = _validate_iso_date(data.get("valid_from", ""), "valid_from")
-        valid_to = _validate_iso_date(data.get("valid_to", ""), "valid_to")
-        if valid_from and valid_to and valid_from > valid_to:
-            raise HTTPException(400, "valid_from must be on or before valid_to")
-        doc = {
-            "id": "cpn-" + uuid.uuid4().hex[:8],
-            "code": code,
-            "description": (data.get("description") or "").strip(),
-            "discount_type": discount_type,
-            "discount_value": float(data.get("discount_value", 0) or 0),
-            "min_cart_value": float(data.get("min_cart_value", 0) or 0),
-            "max_discount": float(data.get("max_discount", 0) or 0),  # cap for percent type; 0 = no cap
-            "usage_limit": int(data.get("usage_limit", 0) or 0),     # 0 = unlimited
-            "used_count": 0,
-            "valid_from": valid_from,
-            "valid_to": valid_to,
-            "active": bool(data.get("active", True)),
-            "created_at": _now(),
-            "updated_at": _now(),
-        }
-        await db.store_coupons.insert_one(doc)
-        return {"coupon": {k: v for k, v in doc.items() if k != "_id"}}
-
-    @router.put("/admin/store/coupons/{cid}")
-    async def admin_update_coupon(cid: str, data: dict, current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        allowed = {"description", "discount_type", "discount_value", "min_cart_value",
-                   "max_discount", "usage_limit", "valid_from", "valid_to", "active"}
-        updates = {k: v for k, v in (data or {}).items() if k in allowed}
-        for k in ("discount_value", "min_cart_value", "max_discount"):
-            if k in updates: updates[k] = float(updates[k] or 0)
-        if "usage_limit" in updates: updates["usage_limit"] = int(updates["usage_limit"] or 0)
-        if "discount_type" in updates and updates["discount_type"] not in ("flat", "percent"):
-            raise HTTPException(400, "discount_type must be 'flat' or 'percent'")
-        if "valid_from" in updates:
-            updates["valid_from"] = _validate_iso_date(updates["valid_from"], "valid_from")
-        if "valid_to" in updates:
-            updates["valid_to"] = _validate_iso_date(updates["valid_to"], "valid_to")
-        vf = updates.get("valid_from", "")
-        vt = updates.get("valid_to", "")
-        if vf and vt and vf > vt:
-            raise HTTPException(400, "valid_from must be on or before valid_to")
-        if updates:
-            updates["updated_at"] = _now()
-            await db.store_coupons.update_one({"id": cid}, {"$set": updates})
-        return {"ok": True}
-
-    @router.delete("/admin/store/coupons/{cid}")
-    async def admin_delete_coupon(cid: str, current_user: dict = Depends(get_current_user)):
-        _ensure_admin(current_user)
-        await db.store_coupons.delete_one({"id": cid})
-        return {"ok": True}
-
-    def _evaluate_coupon(coupon: dict, subtotal: float) -> dict:
-        """Return {ok, discount, reason}."""
-        if not coupon or not coupon.get("active", True):
-            return {"ok": False, "discount": 0, "reason": "Coupon is inactive"}
-        # Date window
-        today = datetime.now(timezone.utc).date().isoformat()
-        vf, vt = coupon.get("valid_from") or "", coupon.get("valid_to") or ""
-        if vf and today < vf: return {"ok": False, "discount": 0, "reason": "Coupon not yet valid"}
-        if vt and today > vt: return {"ok": False, "discount": 0, "reason": "Coupon expired"}
-        # Usage limit
-        ul = int(coupon.get("usage_limit", 0) or 0)
-        if ul and int(coupon.get("used_count", 0) or 0) >= ul:
-            return {"ok": False, "discount": 0, "reason": "Coupon usage limit reached"}
-        # Min cart
-        mcv = float(coupon.get("min_cart_value", 0) or 0)
-        if mcv and subtotal < mcv:
-            return {"ok": False, "discount": 0, "reason": f"Minimum cart value is ₹{int(mcv)}"}
-        dt = (coupon.get("discount_type") or "flat").lower()
-        dv = float(coupon.get("discount_value", 0) or 0)
-        if dt == "percent":
-            disc = round(subtotal * dv / 100.0, 2)
-            mxd = float(coupon.get("max_discount", 0) or 0)
-            if mxd and disc > mxd: disc = mxd
-        else:
-            disc = dv
-        disc = min(disc, subtotal)  # never discount more than the cart
-        if disc <= 0:
-            return {"ok": False, "discount": 0, "reason": "No discount applicable"}
-        return {"ok": True, "discount": round(disc, 2), "reason": ""}
-
-    @router.post("/store/{slug}/validate-coupon")
-    async def public_validate_coupon(slug: str, data: dict):
-        code = (data.get("code") or "").strip().upper()
-        subtotal = float(data.get("subtotal", 0) or 0)
-        if not code:
-            raise HTTPException(400, "Coupon code required")
-        agent = await db.store_agents.find_one({"slug": slug, "active": True})
-        if not agent:
-            raise HTTPException(404, "Storefront not found")
-        coupon = await db.store_coupons.find_one({"code": code})
-        if not coupon:
-            raise HTTPException(404, "Invalid coupon code")
-        res = _evaluate_coupon(coupon, subtotal)
-        if not res["ok"]:
-            raise HTTPException(400, res["reason"])
-        return {
-            "ok": True,
-            "code": code,
-            "discount": res["discount"],
-            "discount_type": coupon.get("discount_type"),
-            "discount_value": coupon.get("discount_value"),
-            "description": coupon.get("description", ""),
-        }
+    helpers = {
+        "now": _now,
+        "strip_mongo": _strip_mongo,
+        "slugify": _slugify,
+        "ensure_admin": _ensure_admin,
+        "ensure_seed": _ensure_seed,
+        "validate_iso_date": _validate_iso_date,
+        "validate_carousel_images": _validate_carousel_images,
+        "validate_faqs": _validate_faqs,
+        "DEFAULT_STORE_SETTINGS": DEFAULT_STORE_SETTINGS,
+    }
+    register_coupons(router, db, get_current_user, helpers)
+    register_hr_agents(router, db, get_current_user, helpers)
+    register_store_admin(router, db, get_current_user, helpers)
 
     return router

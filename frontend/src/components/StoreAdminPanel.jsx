@@ -237,6 +237,22 @@ export default function StoreAdminPanel() {
               <Input value={settings.public_base_url || ""} onChange={e => setSettings({ ...settings, public_base_url: e.target.value })} placeholder="https://celestaglow.com" data-testid="public-base-url"/>
               <div className="text-[10px] text-[#7B6D5A] mt-1">All agent store URLs will use this domain (e.g. https://celestaglow.com/store/agent-slug). Default: https://celestaglow.com</div>
             </div>
+            <div className="md:col-span-2">
+              <Label className="text-[11px]">Bottom Banner Image (above &quot;Real Results&quot;)</Label>
+              <ImageUploadField
+                value={settings.bottom_banner_image || ""}
+                onChange={(v) => setSettings({ ...settings, bottom_banner_image: v })}
+                testIdPrefix="bottom-banner"
+              />
+              <Input
+                value={settings.bottom_banner_caption || ""}
+                onChange={e => setSettings({ ...settings, bottom_banner_caption: e.target.value })}
+                placeholder="Optional caption — e.g. ‘Trusted by 50,000+ Indians’"
+                className="mt-2"
+                data-testid="bottom-banner-caption"
+              />
+              <div className="text-[10px] text-[#7B6D5A] mt-1">Shows on the storefront home, just above the &quot;Real Results&quot; testimonials. Caption is overlaid at the bottom of the image.</div>
+            </div>
           </div>
 
           {/* Home carousel images (auto-rotating) */}
@@ -453,9 +469,38 @@ function ProductEditDialog({ open, onClose, initial, onSave, products }) {
           <div><Label className="text-[11px]">Badges (comma-separated, e.g. "Bestseller, Vegan")</Label><Input defaultValue={(p.badges || []).join(", ")} onChange={e => setP({ ...p, badges: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })}/></div>
           {p.is_combo && (
             <div>
-              <Label className="text-[11px]">Combo includes (product IDs, comma-separated)</Label>
-              <Input defaultValue={(p.combo_items || []).join(", ")} onChange={e => setP({ ...p, combo_items: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} placeholder="p-cleanser, p-serum"/>
-              <div className="text-[9px] text-[#7B6D5A] mt-1">Available product IDs: {products.filter(x => !x.is_combo).map(x => x.id).join(", ")}</div>
+              <Label className="text-[11px]">Combo includes (pick existing products)</Label>
+              <div className="border border-[#E5E3DB] rounded p-2 max-h-44 overflow-y-auto bg-[#FBF7F0] space-y-1" data-testid="combo-picker">
+                {products.filter(x => !x.is_combo).length === 0 && (
+                  <p className="text-[10px] text-[#7B6D5A] py-3 text-center">No simple products in store yet. Add products first to combine them.</p>
+                )}
+                {products.filter(x => !x.is_combo).map(prod => {
+                  const checked = (p.combo_items || []).includes(prod.id);
+                  return (
+                    <label key={prod.id} className="flex items-center gap-2 px-2 py-1.5 rounded hover:bg-white cursor-pointer text-[12px]" data-testid={`combo-pick-${prod.id}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          const set = new Set(p.combo_items || []);
+                          if (checked) set.delete(prod.id); else set.add(prod.id);
+                          setP({ ...p, combo_items: Array.from(set) });
+                        }}
+                        className="w-3.5 h-3.5 accent-[#3B5249]"
+                      />
+                      {prod.image ? <img src={prod.image} alt="" className="w-7 h-7 rounded object-cover border border-[#E5E3DB]"/> : <div className="w-7 h-7 rounded bg-[#E5E3DB]"/>}
+                      <div className="flex-1 min-w-0">
+                        <div className="truncate text-[#2C3531]">{prod.name}</div>
+                        <div className="text-[9px] text-[#7B6D5A] font-mono truncate">{prod.id} · ₹{prod.price}</div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="text-[10px] text-[#7B6D5A] mt-1">Stock for each selected product is auto-deducted when a combo is ordered. Name, image, price &amp; description above override the combo&apos;s display.</div>
+              {(p.combo_items || []).length > 0 && (
+                <div className="text-[10px] text-[#3B5249] mt-1 font-medium">{(p.combo_items || []).length} item(s) selected</div>
+              )}
             </div>
           )}
           <Button onClick={() => onSave(p)} className="w-full bg-[#3B5249] text-white rounded-full mt-2" data-testid="prod-save"><Save className="w-4 h-4 mr-1"/>Save</Button>
