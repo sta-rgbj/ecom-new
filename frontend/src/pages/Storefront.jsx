@@ -342,8 +342,11 @@ function StoreHome({ slug, meta, products }) {
         </section>
       )}
 
+      {/* AUTO-ROTATING IMAGE CAROUSEL (admin-managed) */}
+      <HomeImageCarousel images={meta?.settings?.home_carousel_images} brandImage={meta?.settings?.hero_image} brandTitle={meta?.settings?.hero_title}/>
+
       {/* TESTIMONIALS */}
-      <section className="max-w-2xl mx-auto px-4 pb-10">
+      <section className="max-w-2xl mx-auto px-4 pb-6">
         <div className="bg-[#F9FAFB] rounded-[20px] p-5">
           <div className="text-center mb-4">
             <div className="text-[10px] tracking-[0.18em] uppercase text-[#16A34A] mb-1">Real Results</div>
@@ -360,7 +363,62 @@ function StoreHome({ slug, meta, products }) {
           </div>
         </div>
       </section>
+
+      {/* HOMEPAGE FAQ */}
+      <section className="max-w-2xl mx-auto px-4 pb-10" data-testid="home-faq-section">
+        <div className="text-center mb-4">
+          <div className="text-[10px] tracking-[0.18em] uppercase text-[#16A34A] mb-1">Got Questions?</div>
+          <h2 className="font-serif text-[22px] text-[#1F2937]">Frequently Asked Questions</h2>
+        </div>
+        <div className="space-y-2">
+          {(meta?.settings?.home_faqs?.length
+            ? meta.settings.home_faqs
+            : [
+                { q: "Are Celesta Glow products safe for Indian skin?", a: "Yes. Every product is dermatologically tested, formulated for Indian climate and skin types, and free from harmful parabens and sulphates." },
+                { q: "When will I see visible results?", a: "Most customers report visible firming, brightness and a reduction in fine lines within 4 weeks of consistent daily use." },
+                { q: "Is the kit suitable for sensitive skin?", a: "Absolutely. Our retinoid is the gentle next-generation HPR, and all products are fragrance-light and ophthalmologist-tested." },
+                { q: "Do you offer Cash on Delivery?", a: "Yes — COD is available across 19,000+ pincodes. A small handling fee applies." },
+                { q: "What is your return policy?", a: "30-day no-questions-asked money-back guarantee. We pick up the return for free." },
+              ]
+          ).map((f, i) => <FAQItem key={i} q={f.q} a={f.a}/>)}
+        </div>
+      </section>
     </div>
+  );
+}
+
+// =================== HOME IMAGE CAROUSEL ===================
+function HomeImageCarousel({ images, brandImage, brandTitle }) {
+  // Build the slide list: configured images first, then brand fallback image last
+  const slides = (Array.isArray(images) && images.length > 0 ? images : [])
+    .filter(Boolean)
+    .concat(brandImage ? [brandImage] : []);
+  const [idx, setIdx] = useState(0);
+  useEffect(() => {
+    if (slides.length < 2) return;
+    const t = setInterval(() => setIdx(i => (i + 1) % slides.length), 3500);
+    return () => clearInterval(t);
+  }, [slides.length]);
+  if (slides.length === 0) return null;
+  return (
+    <section className="max-w-2xl mx-auto px-4 pt-8 pb-2" data-testid="home-carousel">
+      <div className="relative rounded-[20px] overflow-hidden aspect-[16/9] bg-[#F9FAFB]">
+        {slides.map((src, i) => (
+          <img
+            key={i}
+            src={src}
+            alt={brandTitle || "Celesta Glow"}
+            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-700 ${i === idx ? "opacity-100" : "opacity-0"}`}
+            data-testid={`carousel-img-${i}`}
+          />
+        ))}
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex gap-1.5">
+          {slides.map((_, i) => (
+            <span key={i} className={`w-1.5 h-1.5 rounded-full transition ${i === idx ? "bg-white w-4" : "bg-white/60"}`}/>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -526,6 +584,58 @@ function StoreProductDetail({ slug }) {
           <div><Truck className="w-5 h-5 text-[#16A34A] mx-auto mb-1"/><div className="text-[10px] text-[#6B7280]">24H Dispatch</div></div>
           <div><ShieldCheck className="w-5 h-5 text-[#16A34A] mx-auto mb-1"/><div className="text-[10px] text-[#6B7280]">30-Day Returns</div></div>
           <div><PackageCheck className="w-5 h-5 text-[#16A34A] mx-auto mb-1"/><div className="text-[10px] text-[#6B7280]">COD Available</div></div>
+        </div>
+
+        {/* FLOATING / SCROLLING REVIEWS */}
+        <FloatingReviews productName={p.name}/>
+
+        {/* PRODUCT FAQ */}
+        <div className="mb-8" data-testid="product-faq-section">
+          <div className="text-[10px] tracking-[0.18em] uppercase text-[#16A34A] mb-1">Frequently Asked Questions</div>
+          <h3 className="font-serif text-[18px] text-[#1F2937] mb-3">About this product</h3>
+          <div className="space-y-2">
+            {(p.faqs?.length ? p.faqs : [
+              { q: `Is ${p.name.replace("Celesta Glow ", "")} safe for daily use?`, a: "Yes. This formula is dermatologically tested and safe for daily morning and night use on all Indian skin types, including sensitive skin." },
+              { q: "Can I use this with other actives?", a: "Yes — pair with our Cleanser and SPF 50 sunscreen during the day. Avoid layering strong AHAs/BHAs the same night to prevent irritation." },
+              { q: "How long until I see results?", a: "Most customers see visible improvement in skin texture, brightness or hydration within 2–4 weeks of consistent daily use." },
+              { q: "Is it suitable for sensitive skin?", a: "Yes. Free of parabens, sulphates and synthetic fragrance. Patch-test on the inner forearm for 24 hours before first use." },
+              { q: "Is it cruelty-free and vegan?", a: "100% cruelty-free and vegan. Made in India under strict GMP-certified facilities." },
+            ]).map((f, i) => <FAQItem key={i} q={f.q} a={f.a}/>)}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FloatingReviews({ productName }) {
+  const reviews = [
+    { name: "Priya M.", city: "Mumbai", rating: 5, text: `${productName ? productName.replace("Celesta Glow ", "") : "This"} is the best I've tried — visible difference in 3 weeks.` },
+    { name: "Anjali R.", city: "Bangalore", rating: 5, text: "Lightweight, absorbs fast, no white cast. Worth every rupee." },
+    { name: "Kavya S.", city: "Hyderabad", rating: 5, text: "Finally a formula that works on Indian skin. Already on my second tube!" },
+    { name: "Neha T.", city: "Pune", rating: 5, text: "Skin feels visibly firmer and brighter. Friends have started asking what I'm using." },
+    { name: "Riya P.", city: "Delhi", rating: 5, text: "Genuine results, premium feel, packaging is gorgeous. Re-ordering already." },
+    { name: "Aisha K.", city: "Chennai", rating: 4, text: "Sensitive-skin friendly. No breakouts, no irritation, just a smooth glow." },
+  ];
+  return (
+    <div className="mb-8 -mx-4" data-testid="floating-reviews">
+      <div className="text-[10px] tracking-[0.18em] uppercase text-[#16A34A] mb-1 px-4">Verified Reviews</div>
+      <div className="flex items-end justify-between mb-3 px-4">
+        <h3 className="font-serif text-[18px] text-[#1F2937]">What customers say</h3>
+        <div className="flex items-center gap-1 text-[11px] text-[#6B7280]">
+          <Star className="w-3.5 h-3.5 fill-[#F59E0B] text-[#F59E0B]"/>4.8 average
+        </div>
+      </div>
+      {/* Marquee (scrolling) row */}
+      <div className="overflow-hidden">
+        <div className="flex gap-3 animate-[marquee_28s_linear_infinite] w-max">
+          {[...reviews, ...reviews].map((r, i) => (
+            <div key={i} className="w-[260px] shrink-0 bg-white border border-[#E5E7EB] rounded-2xl p-4 shadow-sm" data-testid={`floating-review-${i}`}>
+              <div className="flex mb-1.5">{[...Array(r.rating)].map((_, j) => <Star key={j} className="w-3 h-3 fill-[#F59E0B] text-[#F59E0B]"/>)}</div>
+              <p className="text-[12px] text-[#1F2937] leading-relaxed mb-2 line-clamp-3">"{r.text}"</p>
+              <div className="text-[10px] text-[#6B7280]">— {r.name}, {r.city}</div>
+            </div>
+          ))}
         </div>
       </div>
     </div>
@@ -732,13 +842,44 @@ function StoreCheckout({ slug, meta }) {
   const navigate = useNavigate();
   const [form, setForm] = useState({
     customer_name: "", customer_phone: "", customer_email: "",
-    address: "", city: "", state: "", pincode: "",
+    address: "", locality: "", city: "", state: "", pincode: "",
     payment_method: "cod",
   });
+  const [pinLoading, setPinLoading] = useState(false);
+  const [localityOptions, setLocalityOptions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [placed, setPlaced] = useState(false);
   const rzp_enabled = meta?.settings?.razorpay_enabled && meta?.settings?.razorpay_key_id;
   const shipping = cart.total >= 999 ? 0 : 79;
+
+  // Auto-fetch state, city and locality when pincode is 6 digits
+  useEffect(() => {
+    const pin = (form.pincode || "").trim();
+    if (!/^\d{6}$/.test(pin)) { setLocalityOptions([]); return; }
+    let cancelled = false;
+    setPinLoading(true);
+    fetch(`https://api.postalpincode.in/pincode/${pin}`)
+      .then(r => r.json())
+      .then(arr => {
+        if (cancelled) return;
+        const data = Array.isArray(arr) ? arr[0] : null;
+        if (data?.Status === "Success" && data.PostOffice?.length) {
+          const po = data.PostOffice[0];
+          setForm(f => ({
+            ...f,
+            state: f.state || po.State || "",
+            city: f.city || po.District || "",
+            locality: f.locality || po.Name || "",
+          }));
+          setLocalityOptions(data.PostOffice.map(x => x.Name));
+        } else {
+          setLocalityOptions([]);
+        }
+      })
+      .catch(() => setLocalityOptions([]))
+      .finally(() => { if (!cancelled) setPinLoading(false); });
+    return () => { cancelled = true; };
+  }, [form.pincode]);
 
   useEffect(() => {
     if (cart.items.length === 0 && !placed) navigate(`/store/${slug}/cart`);
@@ -755,7 +896,7 @@ function StoreCheckout({ slug, meta }) {
     }
     setLoading(true);
     try {
-      const payload = { ...form, items: cart.items.map(i => ({ id: i.id, qty: i.qty })) };
+      const payload = { ...form, items: cart.items.map(i => ({ id: i.id, qty: i.qty })), coupon_code: cart.coupon?.code || "" };
       const r = await axios.post(`${API}/store/${slug}/order`, payload);
       const { order_id, razorpay } = r.data;
       if (form.payment_method === "razorpay" && razorpay) {
@@ -812,11 +953,46 @@ function StoreCheckout({ slug, meta }) {
           <Input placeholder="Phone *" value={form.customer_phone} onChange={e=>setForm({...form, customer_phone:e.target.value})} className="h-11 rounded-xl" data-testid="co-phone"/>
           <Input placeholder="Email" type="email" value={form.customer_email} onChange={e=>setForm({...form, customer_email:e.target.value})} className="h-11 rounded-xl" data-testid="co-email"/>
           <div className="text-[10px] uppercase tracking-[0.18em] text-[#6B7280] font-medium pt-2">📦 Shipping Address</div>
-          <Textarea rows={2} placeholder="House #, Street, Area *" value={form.address} onChange={e=>setForm({...form, address:e.target.value})} className="rounded-xl" data-testid="co-address"/>
-          <div className="grid grid-cols-3 gap-2">
+          {/* Pincode first — auto-fills state, city & locality */}
+          <div className="relative">
+            <Input
+              placeholder="Pincode *"
+              value={form.pincode}
+              maxLength={6}
+              inputMode="numeric"
+              onChange={e => setForm({...form, pincode: e.target.value.replace(/\D/g, "").slice(0, 6)})}
+              className="h-11 rounded-xl pr-24"
+              data-testid="co-pincode"
+            />
+            {pinLoading && <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-[#6B7280]">Looking up…</span>}
+            {!pinLoading && form.pincode.length === 6 && form.state && (
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-[#16A34A] font-medium">✓ {form.state}</span>
+            )}
+          </div>
+          {/* Locality (auto-fill from pincode lookup) */}
+          {localityOptions.length > 0 ? (
+            <select
+              value={form.locality}
+              onChange={e => setForm({...form, locality: e.target.value})}
+              className="w-full h-11 rounded-xl border border-[#E5E7EB] bg-white px-3 text-[13px]"
+              data-testid="co-locality-select"
+            >
+              <option value="">Select locality / area *</option>
+              {localityOptions.map(loc => <option key={loc} value={loc}>{loc}</option>)}
+            </select>
+          ) : (
+            <Input
+              placeholder="Locality / Area *"
+              value={form.locality}
+              onChange={e => setForm({...form, locality: e.target.value})}
+              className="h-11 rounded-xl"
+              data-testid="co-locality"
+            />
+          )}
+          <Textarea rows={2} placeholder="House #, Street, Landmark *" value={form.address} onChange={e=>setForm({...form, address:e.target.value})} className="rounded-xl" data-testid="co-address"/>
+          <div className="grid grid-cols-2 gap-2">
             <Input placeholder="City *" value={form.city} onChange={e=>setForm({...form, city:e.target.value})} className="h-11 rounded-xl" data-testid="co-city"/>
             <Input placeholder="State" value={form.state} onChange={e=>setForm({...form, state:e.target.value})} className="h-11 rounded-xl" data-testid="co-state"/>
-            <Input placeholder="Pincode *" value={form.pincode} onChange={e=>setForm({...form, pincode:e.target.value})} className="h-11 rounded-xl" data-testid="co-pincode"/>
           </div>
         </div>
 

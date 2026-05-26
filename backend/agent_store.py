@@ -567,6 +567,7 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
             "customer_phone": (data.get("customer_phone") or "").strip(),
             "customer_email": (data.get("customer_email") or "").strip(),
             "address": (data.get("address") or "").strip(),
+            "locality": (data.get("locality") or "").strip(),
             "city": (data.get("city") or "").strip(),
             "state": (data.get("state") or "").strip(),
             "pincode": (data.get("pincode") or "").strip(),
@@ -1137,6 +1138,77 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         return {"ok": True}
 
     # =========================================================================
+    # HR — EXTERNAL AGENTS DIRECTORY (sync from SM agent creation)
+    # =========================================================================
+    @router.get("/hr/external-agents")
+    async def hr_list_external_agents(current_user: dict = Depends(get_current_user)):
+        if current_user.get("role") not in ("admin", "hr_manager"):
+            raise HTTPException(403, "HR / Admin only")
+        out = []
+        async for a in db.hr_external_agents.find().sort("created_at", -1):
+            d = _strip_mongo(a)
+            # Mark whether they're already in the formal employee directory (db.agents)
+            if d.get("agent_id"):
+                emp = await db.agents.find_one({"agent_id": d["agent_id"]})
+                d["added_to_employees"] = bool(emp) or bool(d.get("added_to_employees"))
+            out.append(d)
+        return {"agents": out}
+
+    @router.post("/hr/external-agents/{agent_id}/add-to-employees")
+    async def hr_add_agent_to_employees(agent_id: str, data: dict = None, current_user: dict = Depends(get_current_user)):
+        if current_user.get("role") not in ("admin", "hr_manager"):
+            raise HTTPException(403, "HR / Admin only")
+        ext = await db.hr_external_agents.find_one({"agent_id": agent_id})
+        if not ext:
+            raise HTTPException(404, "External agent not found")
+        existing = await db.agents.find_one({"agent_id": agent_id})
+        if existing:
+            await db.hr_external_agents.update_one(
+                {"agent_id": agent_id},
+                {"$set": {"added_to_employees": True, "employee_user_id": existing.get("id"), "added_at": _now()}}
+            )
+            return {"ok": True, "user_id": existing.get("id"), "already_existed": True}
+        uid = "agent-" + uuid.uuid4().hex[:8]
+        commission_pct = float(ext.get("commission_pct", 10) or 10)
+        salary = int((data or {}).get("salary", 0) or 0)
+        phone = ext.get("phone", "")
+        agent_doc = {
+            "id": uid,
+            "agent_id": agent_id,
+            "name": ext.get("name", ""),
+            "email": ext.get("email") or f"{(phone or uid)}@celestaglow.com",
+            "phone": phone,
+            "password": "agent" + (phone[-4:] if phone else "1234"),
+            "designation": ext.get("designation", "agent"),
+            "commission_pct": commission_pct,
+            "region": ext.get("region", ""),
+            "district": ext.get("region", ""),
+            "area": "",
+            "gpay_number": ext.get("gpay_number", ""),
+            "upi_id": ext.get("gpay_number", ""),
+            "managed_by": ext.get("sales_manager_id"),
+            "sales_manager_id": ext.get("sales_manager_id"),
+            "sales_manager_name": ext.get("sales_manager_name"),
+            "salary": salary,
+            "incentive": 0,
+            "commission_earned": 0,
+            "total_sales": 0,
+            "status": "active",
+            "inventory": {},
+            "added_by": current_user.get("id"),
+            "added_by_name": current_user.get("name"),
+            "added_by_role": current_user.get("role"),
+            "created_at": _now(),
+            "source": "external_agent",
+        }
+        await db.agents.insert_one(agent_doc)
+        await db.hr_external_agents.update_one(
+            {"agent_id": agent_id},
+            {"$set": {"added_to_employees": True, "employee_user_id": uid, "added_at": _now()}}
+        )
+        return {"ok": True, "user_id": uid, "agent": {k: v for k, v in agent_doc.items() if k not in ("password", "_id")}}
+
+    # =========================================================================
     # CUSTOMER TRACK ORDER  (no auth — by phone + optional order id)
     # =========================================================================
     @router.post("/store/track-order")
@@ -1260,7 +1332,8 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         _ensure_admin(current_user)
         allowed = {"razorpay_key_id", "razorpay_key_secret", "razorpay_enabled", "cod_enabled",
                    "hero_title", "hero_subtitle", "hero_cta", "hero_image",
-                   "announcement_bar", "trust_badges", "offer_banner", "founder_note", "testimonials"}
+                   "announcement_bar", "trust_badges", "offer_banner", "founder_note", "testimonials",
+                   "home_carousel_images", "home_faqs", "product_faqs"}
         updates = {k: v for k, v in (data or {}).items() if k in allowed}
         # Don't overwrite the secret with empty string
         if "razorpay_key_secret" in updates and not updates["razorpay_key_secret"]:
@@ -1310,6 +1383,7 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
             "gallery": data.get("gallery") or [],
             "badges": data.get("badges") or [],
             "size": data.get("size", ""),
+            "faqs": data.get("faqs") or [],
             "is_combo": bool(data.get("is_combo")),
             "combo_items": data.get("combo_items") or [],
             "stock": int(data.get("stock", 100) or 100),
@@ -1326,7 +1400,7 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
     async def admin_update_product(pid: str, data: dict, current_user: dict = Depends(get_current_user)):
         _ensure_admin(current_user)
         allowed = {"name", "tagline", "short_desc", "long_desc", "ingredients", "how_to_use", "benefits",
-                   "price", "mrp", "image", "gallery", "badges", "size", "is_combo", "combo_items",
+                   "price", "mrp", "image", "gallery", "badges", "size", "faqs", "is_combo", "combo_items",
                    "stock", "active", "rating", "review_count"}
         updates = {k: v for k, v in (data or {}).items() if k in allowed}
         if "price" in updates: updates["price"] = int(updates["price"] or 0)

@@ -234,6 +234,88 @@ export default function StoreAdminPanel() {
             <div><Label className="text-[11px]">Founder Note (footer)</Label><Textarea rows={2} value={settings.founder_note || ""} onChange={e => setSettings({ ...settings, founder_note: e.target.value })}/></div>
           </div>
 
+          {/* Home carousel images (auto-rotating) */}
+          <div className="bg-[#FBF7F0] border border-[#E5E3DB] p-5 rounded space-y-3" data-testid="carousel-mgr">
+            <h4 className="font-heading text-[14px] text-[#2C3531] mb-1">Homepage Carousel Images</h4>
+            <p className="text-[11px] text-[#7B6D5A]">Auto-rotating banner on the storefront home. Your uploaded images show first; the Hero Image (above) shows last as the brand image. Side arrows disabled — images rotate automatically.</p>
+            <div className="space-y-2">
+              {((settings.home_carousel_images) || []).map((url, i) => (
+                <div key={i} className="flex gap-2 items-center" data-testid={`carousel-row-${i}`}>
+                  <span className="text-[10px] text-[#7B6D5A] w-6">#{i + 1}</span>
+                  <div className="flex-1">
+                    <ImageUploadField
+                      value={url}
+                      onChange={(v) => {
+                        const arr = [...(settings.home_carousel_images || [])];
+                        arr[i] = v;
+                        setSettings({ ...settings, home_carousel_images: arr });
+                      }}
+                      testIdPrefix={`carousel-img-${i}`}
+                    />
+                  </div>
+                  <Button
+                    type="button" size="sm" variant="ghost"
+                    onClick={() => {
+                      const arr = [...(settings.home_carousel_images || [])];
+                      arr.splice(i, 1);
+                      setSettings({ ...settings, home_carousel_images: arr });
+                    }}
+                    className="text-red-600 h-8"
+                    data-testid={`carousel-del-${i}`}
+                  ><Trash2 className="w-3 h-3"/></Button>
+                </div>
+              ))}
+              <Button
+                type="button" size="sm" variant="outline"
+                onClick={() => setSettings({ ...settings, home_carousel_images: [...(settings.home_carousel_images || []), ""] })}
+                className="rounded-full text-[11px] h-8"
+                data-testid="carousel-add-btn"
+              ><Plus className="w-3 h-3 mr-1"/>Add Image</Button>
+            </div>
+          </div>
+
+          {/* Home FAQs */}
+          <div className="bg-[#FBF7F0] border border-[#E5E3DB] p-5 rounded space-y-3" data-testid="faq-mgr">
+            <h4 className="font-heading text-[14px] text-[#2C3531] mb-1">Homepage FAQs</h4>
+            <p className="text-[11px] text-[#7B6D5A]">Add common questions + answers shown on the storefront home. Leave empty to use defaults.</p>
+            <div className="space-y-3">
+              {((settings.home_faqs) || []).map((fq, i) => (
+                <div key={i} className="space-y-1.5 border border-[#E5E3DB] rounded p-3 bg-white" data-testid={`faq-row-${i}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] text-[#7B6D5A]">FAQ #{i + 1}</span>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => {
+                      const arr = [...(settings.home_faqs || [])];
+                      arr.splice(i, 1);
+                      setSettings({ ...settings, home_faqs: arr });
+                    }} className="text-red-600 h-7 text-[10px]" data-testid={`faq-del-${i}`}><Trash2 className="w-3 h-3"/></Button>
+                  </div>
+                  <Input
+                    placeholder="Question"
+                    value={fq.q || ""}
+                    onChange={e => {
+                      const arr = [...(settings.home_faqs || [])];
+                      arr[i] = { ...arr[i], q: e.target.value };
+                      setSettings({ ...settings, home_faqs: arr });
+                    }}
+                    data-testid={`faq-q-${i}`}
+                  />
+                  <Textarea
+                    rows={2}
+                    placeholder="Answer"
+                    value={fq.a || ""}
+                    onChange={e => {
+                      const arr = [...(settings.home_faqs || [])];
+                      arr[i] = { ...arr[i], a: e.target.value };
+                      setSettings({ ...settings, home_faqs: arr });
+                    }}
+                    data-testid={`faq-a-${i}`}
+                  />
+                </div>
+              ))}
+              <Button type="button" size="sm" variant="outline" onClick={() => setSettings({ ...settings, home_faqs: [...(settings.home_faqs || []), { q: "", a: "" }] })} className="rounded-full text-[11px] h-8" data-testid="faq-add-btn"><Plus className="w-3 h-3 mr-1"/>Add FAQ</Button>
+            </div>
+          </div>
+
           <Button onClick={saveSettings} className="bg-[#3B5249] text-white rounded-full" data-testid="save-settings"><Save className="w-4 h-4 mr-1"/>Save All Settings</Button>
         </div>
       )}
