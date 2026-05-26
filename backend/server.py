@@ -2696,6 +2696,8 @@ async def approve_expense(eid: str, data: dict, current_user: dict = Depends(get
     return {"message": "Expense updated"}
 
 DELETE_PASSWORD = "XYCDF6F@123"
+HR_DELETE_PASSWORD = "hr@celestaglow.com"
+FINANCE_DELETE_PASSWORD = "finance@celestaglow.com"
 wrong_password_attempts = {}
 
 async def check_delete_password(password, current_user):
@@ -2722,8 +2724,11 @@ async def check_delete_password(password, current_user):
 
 @api_router.delete("/expenses/{eid}")
 async def delete_expense(eid: str, data: dict, current_user: dict = Depends(get_current_user)):
-    if current_user['role'] != 'admin': raise HTTPException(status_code=403)
-    await check_delete_password(data.get("password",""), current_user)
+    if current_user['role'] not in ('admin', 'finance_manager'):
+        raise HTTPException(status_code=403, detail="Admin or Finance Manager only")
+    pwd = (data or {}).get("password", "")
+    if pwd not in (FINANCE_DELETE_PASSWORD, DELETE_PASSWORD):
+        raise HTTPException(status_code=403, detail="Wrong delete password")
     exp = await db.expenses.find_one({"id": eid}, {"_id": 0})
     if not exp: raise HTTPException(status_code=404)
     if exp.get("status") == "approved":
@@ -3816,8 +3821,11 @@ async def get_finance_ledger(current_user: dict = Depends(get_current_user)):
 
 @api_router.delete("/finance/transaction/{tid}")
 async def delete_transaction(tid: str, data: dict, current_user: dict = Depends(get_current_user)):
-    if current_user['role'] != 'admin': raise HTTPException(status_code=403)
-    await check_delete_password(data.get("password",""), current_user)
+    if current_user['role'] not in ('admin', 'finance_manager'):
+        raise HTTPException(status_code=403, detail="Admin or Finance Manager only")
+    pwd = (data or {}).get("password", "")
+    if pwd not in (FINANCE_DELETE_PASSWORD, DELETE_PASSWORD):
+        raise HTTPException(status_code=403, detail="Wrong delete password")
     txn = await db.finance_ledger.find_one({"id": tid}, {"_id": 0})
     if not txn: raise HTTPException(status_code=404)
     # Reverse the balance effect
@@ -5934,10 +5942,13 @@ async def update_hiring_candidate(cid: str, data: dict, current_user: dict = Dep
     return {"message": "Candidate updated"}
 
 @api_router.delete("/hiring/candidates/{cid}")
-async def delete_hiring_candidate(cid: str, current_user: dict = Depends(get_current_user)):
-    """Remove a duplicate / wrong candidate. Admin + HR Manager only."""
+async def delete_hiring_candidate(cid: str, data: dict = None, current_user: dict = Depends(get_current_user)):
+    """Remove a duplicate / wrong candidate. Admin + HR Manager only. Requires HR delete password."""
     if current_user['role'] not in ('admin', 'hr_manager'):
         raise HTTPException(status_code=403, detail="Only Admin or HR Manager can delete candidates")
+    pwd = (data or {}).get("password", "") if data else ""
+    if pwd not in (HR_DELETE_PASSWORD, DELETE_PASSWORD):
+        raise HTTPException(status_code=403, detail="Wrong delete password")
     cand = await db.hiring_candidates.find_one({"id": cid}, {"_id": 0, "status": 1, "name": 1})
     if not cand:
         raise HTTPException(status_code=404, detail="Candidate not found")
@@ -5953,6 +5964,9 @@ async def bulk_delete_hiring_candidates(data: dict, current_user: dict = Depends
     """Bulk delete candidates. Admin + HR Manager only. Skips already-hired entries."""
     if current_user['role'] not in ('admin', 'hr_manager'):
         raise HTTPException(status_code=403, detail="Only Admin or HR Manager can delete candidates")
+    pwd = (data or {}).get("password", "")
+    if pwd not in (HR_DELETE_PASSWORD, DELETE_PASSWORD):
+        raise HTTPException(status_code=403, detail="Wrong delete password")
     ids = data.get("ids") or []
     if not isinstance(ids, list) or not ids:
         raise HTTPException(status_code=400, detail="ids list is required")

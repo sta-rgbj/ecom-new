@@ -1,0 +1,39 @@
+{
+  "summary": "Iteration 39 backend testing — input validations (carousel cap 20, URL ≤500, FAQs cap 30, public_base_url scheme), strict ISO YYYY-MM-DD coupon dates + valid_from≤valid_to, /order coupon_applied + coupon_reason feedback, role-specific delete passwords (HR=hr@celestaglow.com / FIN=finance@celestaglow.com + master XYCDF6F@123) for hiring/candidates (single + bulk), finance/transaction, expenses, and SM agents store_url honoring settings.public_base_url. 29/29 new tests passed + 32/32 iteration-38 regression tests still pass (61/61 total). public_base_url reset to https://celestaglow.com after run.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/hiring/candidates/bulk-delete", "issue": "Message 'Nothing deletable (already-hired candidates are protected)' is shown even when ids supplied don't exist at all in the DB (because skipped = len(ids) - len(deletable) lumps 'not found' with 'hired'). Consider differentiating 'not_found' vs 'hired_skipped' counts in response."},
+      {"endpoint": "POST /api/hiring/candidates", "issue": "Response shape is {entry: {id: ...}} which is inconsistent with most other create endpoints that return either {id} at top level or {candidate: {...}}. Minor consistency concern."},
+      {"endpoint": "PUT /api/admin/store/settings", "issue": "public_base_url: trailing slashes are stripped but no validation on hostname / suspicious schemes (e.g. javascript: is rejected — good; but file:// / ftp:// are also rejected only via prefix check). Current check (http/https only) is correct, just worth documenting."},
+      {"endpoint": "PUT /api/admin/store/coupons/{cid}", "issue": "Partial update path: if only valid_from is supplied (not valid_to), code reads vt from updates (\"\") and skips cross-check vs the stored valid_to. A new valid_from after the existing valid_to in DB will be saved without 400. Consider fetching existing doc to cross-validate."}
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_iteration_39_validations_role_passwords.py",
+    "/app/test_reports/pytest/iter39.xml"
+  ],
+  "action_items": [
+    "(Optional, minor) Differentiate 'not_found' vs 'hired_skipped' counts in /api/hiring/candidates/bulk-delete response for clearer admin feedback.",
+    "(Optional, minor) On PUT /api/admin/store/coupons/{cid}, fetch existing valid_from/valid_to when only one of the two is being changed and re-validate the from≤to invariant.",
+    "(Optional, code quality) Normalize POST /api/hiring/candidates response shape to {candidate: {...}} or top-level fields, matching the rest of the API."
+  ],
+  "critical_code_review_comments": [
+    "agent_store.py is now 1678 lines (was 1572) — even more reason to split into the documented store_modules/{coupons,hr_agents,store_admin}.py files which the request notes are 'ready for wire-in but NOT yet active'. Recommend completing the wire-in before next iteration.",
+    "HR_DELETE_PASSWORD ('hr@celestaglow.com') and FINANCE_DELETE_PASSWORD ('finance@celestaglow.com') are hardcoded constants in server.py. Using the role email as the destructive-action password is predictable; anyone with role context can guess it. Consider moving to env vars or hashed comparison.",
+    "_validate_iso_date allows empty string ('') as 'no constraint'. The cross-check `vf > vt` then short-circuits on either being empty — correct for create, but on UPDATE it does not load the existing stored value, so an update that supplies only valid_from can silently violate the invariant (see minor issue above).",
+    "/api/store/{slug}/order: When coupon is rejected the response now correctly emits coupon_applied:false + coupon_reason — good. But order is still placed silently with discount=0. UX-wise this is acceptable since the frontend can read the flag, but consider returning 400 in strict mode if the customer explicitly sent a coupon_code expecting discount.",
+    "SM agents endpoints fetch settings on every request to read public_base_url. Acceptable for typical load, but consider caching settings (TTL 30s) since they almost never change."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration_39_validations_role_passwords.py (new, 29 tests)"
+  ],
+  "success_rate": {"backend": "100% (29/29 new + 32/32 iter-38 regression)", "frontend": "not tested (backend-only request)"},
+  "test_credentials": "admin@celestaglow.com/admin123, salesmanager@celestaglow.com/sm123, hrmanager@celestaglow.com/hr123, finance@celestaglow.com/fin123. HR delete pwd: 'hr@celestaglow.com'. Finance delete pwd: 'finance@celestaglow.com'. Master: 'XYCDF6F@123'. Store slug: 'muhammed-shahad'.",
+  "seed_data_creation": "Created/deleted TEST_ prefixed: hiring candidates (single + bulk paths — fully cleaned), coupons (TEST_DATE_*, TEST_ORD_*, all deleted), investment 'TEST_FIN_DEL_INV' (transaction reversed/deleted), expenses 'TEST_EXP_DEL'+'TEST_EXP_DEL2' (deleted), SM agent 'TEST_StoreUrl_*' (deleted). Settings: public_base_url temporarily flipped to https://example.com then RESET to https://celestaglow.com (verified after run).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All 5 feature buckets from this iteration are green: (1) store settings input validations (carousel cap, URL len, FAQ cap, base url scheme), (2) coupon ISO date strict validation, (3) /order coupon_applied + coupon_reason flags, (4) HR + Finance role-specific delete passwords with master override, (5) SM agents.store_url uses settings.public_base_url. Note agent_store.py is now 1678 lines and the documented store_modules/* split is still pending wire-in. public_base_url has been reset to https://celestaglow.com per request.",
+  "rca of the issue": "No production bugs found this iteration. Initial test plumbing issues (HR candidate create returns {entry:{id:...}} not {id}, and there is no POST /finance/credit endpoint — investments endpoint is used instead) were fixed in test code, not server code."
+}

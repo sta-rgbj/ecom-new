@@ -232,6 +232,11 @@ export default function StoreAdminPanel() {
             <ImageUploadField label="Hero Image" value={settings.hero_image} onChange={(v) => setSettings({ ...settings, hero_image: v })} testIdPrefix="hero-img"/>
             <div><Label className="text-[11px]">Offer Banner (mid-page)</Label><Input value={settings.offer_banner || ""} onChange={e => setSettings({ ...settings, offer_banner: e.target.value })}/></div>
             <div><Label className="text-[11px]">Founder Note (footer)</Label><Textarea rows={2} value={settings.founder_note || ""} onChange={e => setSettings({ ...settings, founder_note: e.target.value })}/></div>
+            <div>
+              <Label className="text-[11px]">Public Storefront Domain</Label>
+              <Input value={settings.public_base_url || ""} onChange={e => setSettings({ ...settings, public_base_url: e.target.value })} placeholder="https://celestaglow.com" data-testid="public-base-url"/>
+              <div className="text-[10px] text-[#7B6D5A] mt-1">All agent store URLs will use this domain (e.g. https://celestaglow.com/store/agent-slug). Default: https://celestaglow.com</div>
+            </div>
           </div>
 
           {/* Home carousel images (auto-rotating) */}

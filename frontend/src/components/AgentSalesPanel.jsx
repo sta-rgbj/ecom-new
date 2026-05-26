@@ -108,7 +108,7 @@ export default function AgentSalesPanel() {
   };
 
   const origin = window.location.origin;
-  const copyLink = (a) => { navigator.clipboard.writeText(`${origin}/store/${a.slug}`); toast.success("Store link copied"); };
+  const copyLink = (a) => { navigator.clipboard.writeText(a.store_url || `${origin}/store/${a.slug}`); toast.success("Store link copied"); };
 
   const pendingCount = orders.filter(o => o.status === "pending").length;
 
@@ -216,9 +216,9 @@ export default function AgentSalesPanel() {
                         <div className="text-[10px]">{a.total_orders||0} orders • ₹{a.total_revenue||0} • <strong>₹{a.total_commission||0}</strong></div>
                       </div>
                       <div className="bg-white border border-[#E5E3DB] rounded p-2 text-[10px] text-[#59615D] flex items-center gap-2">
-                        <span className="text-[#A66E4E] font-mono truncate flex-1">{origin}/store/{a.slug}</span>
+                        <span className="text-[#A66E4E] font-mono truncate flex-1">{a.store_url || `${origin}/store/${a.slug}`}</span>
                         <button onClick={()=>copyLink(a)} className="text-[#3B5249] hover:text-[#A66E4E]" data-testid={`copy-link-${a.slug}`}><Copy className="w-3 h-3"/></button>
-                        <a href={`/store/${a.slug}`} target="_blank" rel="noreferrer" className="text-[#3B5249] hover:text-[#A66E4E]" data-testid={`open-link-${a.slug}`}><ExternalLink className="w-3 h-3"/></a>
+                        <a href={a.store_url || `/store/${a.slug}`} target="_blank" rel="noreferrer" className="text-[#3B5249] hover:text-[#A66E4E]" data-testid={`open-link-${a.slug}`}><ExternalLink className="w-3 h-3"/></a>
                       </div>
                     </div>
                   );
@@ -345,8 +345,8 @@ export default function AgentSalesPanel() {
               <div className="bg-[#FBF7F0] border border-[#E5E3DB] p-3 rounded">
                 <div className="text-[10px] uppercase tracking-wide text-[#7B6D5A] mb-1">Personal Store Link</div>
                 <div className="flex items-center gap-2">
-                  <code className="text-[12px] text-[#3B5249] flex-1 truncate">{origin}/store/{showCreds.slug}</code>
-                  <Button size="sm" variant="outline" onClick={()=>{navigator.clipboard.writeText(`${origin}/store/${showCreds.slug}`); toast.success("Copied!");}} data-testid="copy-store-link"><Copy className="w-3 h-3"/></Button>
+                  <code className="text-[12px] text-[#3B5249] flex-1 truncate">{showCreds.store_url || `${origin}/store/${showCreds.slug}`}</code>
+                  <Button size="sm" variant="outline" onClick={()=>{navigator.clipboard.writeText(showCreds.store_url || `${origin}/store/${showCreds.slug}`); toast.success("Copied!");}} data-testid="copy-store-link"><Copy className="w-3 h-3"/></Button>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -359,7 +359,7 @@ export default function AgentSalesPanel() {
                   <code className="text-[13px] text-[#A66E4E] font-bold">{showCreds.initial_password}</code>
                 </div>
               </div>
-              <div className="text-[11px] text-[#7B6D5A]">Agent portal: <code className="text-[#3B5249]">{origin}/store/{showCreds.slug}/agent-login</code></div>
+              <div className="text-[11px] text-[#7B6D5A]">Agent portal: <code className="text-[#3B5249]">{showCreds.agent_portal_url || `${origin}/store/${showCreds.slug}/agent-login`}</code></div>
               <Button onClick={()=>setShowCreds(null)} className="w-full bg-[#3B5249] text-white rounded-full">Done</Button>
             </div>
           )}

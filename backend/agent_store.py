@@ -273,6 +273,7 @@ DEFAULT_STORE_SETTINGS = {
     ],
     "offer_banner": "BUY 2 GET 1 FREE — auto-applied at checkout. Code: GLOW3",
     "founder_note": "“We built Celesta Glow because every Indian deserves world-class anti-aging skincare made for our skin, our climate, our lives.” — Founder, Celesta Glow",
+    "public_base_url": "https://celestaglow.com",
     "testimonials": [
         {"name": "Priya M.", "location": "Mumbai", "rating": 5, "text": "Bought the Night Renewal Combo and my fine lines are visibly softer in 3 weeks. Hooked!"},
         {"name": "Anjali R.", "location": "Bangalore", "rating": 5, "text": "The Vitamin C serum is the best I’ve tried — and I’ve tried a LOT. Skin glows by week 2."},
@@ -307,6 +308,67 @@ def _strip_mongo(doc: dict) -> dict:
         return doc
     d = {k: v for k, v in doc.items() if k != "_id"}
     return d
+
+
+# ---------------------------------------------------------------------------
+# VALIDATION HELPERS
+# ---------------------------------------------------------------------------
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MAX_CAROUSEL_IMAGES = 20
+MAX_CAROUSEL_URL_LEN = 500
+MAX_FAQS = 30
+
+
+def _validate_iso_date(s: str, field: str) -> str:
+    """Empty string passes (means 'no constraint'); else must be YYYY-MM-DD."""
+    s = (s or "").strip()
+    if not s:
+        return ""
+    if not _ISO_DATE_RE.match(s):
+        raise HTTPException(400, f"{field} must be in YYYY-MM-DD format")
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(400, f"{field} is not a valid calendar date")
+    return s
+
+
+def _validate_carousel_images(arr) -> list:
+    if arr is None:
+        return []
+    if not isinstance(arr, list):
+        raise HTTPException(400, "home_carousel_images must be an array of image URLs")
+    if len(arr) > MAX_CAROUSEL_IMAGES:
+        raise HTTPException(400, f"home_carousel_images cannot exceed {MAX_CAROUSEL_IMAGES} images")
+    out = []
+    for i, u in enumerate(arr):
+        if u is None or u == "":
+            continue
+        if not isinstance(u, str):
+            raise HTTPException(400, f"home_carousel_images[{i}] must be a string URL")
+        if len(u) > MAX_CAROUSEL_URL_LEN:
+            raise HTTPException(400, f"home_carousel_images[{i}] exceeds max URL length ({MAX_CAROUSEL_URL_LEN} chars)")
+        out.append(u.strip())
+    return out
+
+
+def _validate_faqs(arr, field: str = "home_faqs") -> list:
+    if arr is None:
+        return []
+    if not isinstance(arr, list):
+        raise HTTPException(400, f"{field} must be an array of {{q, a}} objects")
+    if len(arr) > MAX_FAQS:
+        raise HTTPException(400, f"{field} cannot exceed {MAX_FAQS} entries")
+    out = []
+    for i, fq in enumerate(arr):
+        if not isinstance(fq, dict):
+            raise HTTPException(400, f"{field}[{i}] must be an object with q + a fields")
+        q = (fq.get("q") or "").strip()[:500]
+        a = (fq.get("a") or "").strip()[:2000]
+        if not q and not a:
+            continue
+        out.append({"q": q, "a": a})
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -541,12 +603,20 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         discount = int(data.get("discount", 0) or 0)
         coupon_code = (data.get("coupon_code") or "").strip().upper()
         coupon_doc = None
+        coupon_applied = False
+        coupon_reason = ""
         if coupon_code:
             coupon_doc = await db.store_coupons.find_one({"code": coupon_code})
-            if coupon_doc:
+            if not coupon_doc:
+                coupon_reason = "Invalid coupon code"
+            else:
                 res = _evaluate_coupon(coupon_doc, subtotal)
                 if res["ok"]:
                     discount = int(res["discount"])
+                    coupon_applied = True
+                else:
+                    coupon_reason = res["reason"]
+                    coupon_doc = None  # don't record code if not applied
         shipping = 0 if subtotal >= 999 else 79
         total = max(0, subtotal - discount) + shipping
 
@@ -622,6 +692,8 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
             "total": total,
             "discount": discount,
             "coupon_code": coupon_code if coupon_doc else "",
+            "coupon_applied": coupon_applied,
+            "coupon_reason": coupon_reason,
             "razorpay": (
                 {
                     "key_id": (await _get_settings()).get("razorpay_key_id", ""),
@@ -796,6 +868,10 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         _ensure_sales_manager(current_user)
         q = {} if current_user.get("role") == "admin" else {"sales_manager_id": current_user.get("id")}
 
+        # Public base URL for storefront links
+        settings = await _get_settings()
+        pub_base = (settings.get("public_base_url") or "https://celestaglow.com").rstrip("/")
+
         # Date window range
         now = datetime.now(timezone.utc)
         if window == "today":
@@ -813,6 +889,8 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         async for a in db.store_agents.find(q).sort("created_at", -1):
             d = _strip_mongo(a)
             d.pop("password_hash", None)
+            d["store_url"] = f"{pub_base}/store/{d.get('slug','')}"
+            d["agent_portal_url"] = f"{pub_base}/store/{d.get('slug','')}/agent-login"
             # All-time stats
             orders_q = {"agent_id": d["id"]}
             tot = await db.agent_orders.count_documents(orders_q)
@@ -939,11 +1017,14 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
             logger.warning(f"hr_external_agents sync failed: {e}")
 
         resp_doc = {k: v for k, v in doc.items() if k not in ("password_hash", "_id")}
+        # Build public URLs with configured public_base_url (default celestaglow.com)
+        settings = await _get_settings()
+        pub_base = (settings.get("public_base_url") or "https://celestaglow.com").rstrip("/")
         return {
             "agent": {**resp_doc,
                       "initial_password": plain_pw,
-                      "store_url": f"/store/{slug}",
-                      "agent_portal_url": f"/store/{slug}/agent-login"},
+                      "store_url": f"{pub_base}/store/{slug}",
+                      "agent_portal_url": f"{pub_base}/store/{slug}/agent-login"},
         }
 
     @router.patch("/sales-manager/agents/{aid}")
@@ -1333,11 +1414,24 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         allowed = {"razorpay_key_id", "razorpay_key_secret", "razorpay_enabled", "cod_enabled",
                    "hero_title", "hero_subtitle", "hero_cta", "hero_image",
                    "announcement_bar", "trust_badges", "offer_banner", "founder_note", "testimonials",
-                   "home_carousel_images", "home_faqs", "product_faqs"}
+                   "home_carousel_images", "home_faqs", "product_faqs", "public_base_url"}
         updates = {k: v for k, v in (data or {}).items() if k in allowed}
         # Don't overwrite the secret with empty string
         if "razorpay_key_secret" in updates and not updates["razorpay_key_secret"]:
             updates.pop("razorpay_key_secret")
+        # Validate carousel + FAQs
+        if "home_carousel_images" in updates:
+            updates["home_carousel_images"] = _validate_carousel_images(updates["home_carousel_images"])
+        if "home_faqs" in updates:
+            updates["home_faqs"] = _validate_faqs(updates["home_faqs"], "home_faqs")
+        if "product_faqs" in updates:
+            updates["product_faqs"] = _validate_faqs(updates["product_faqs"], "product_faqs")
+        # Sanitise public_base_url
+        if "public_base_url" in updates:
+            url = (updates["public_base_url"] or "").strip().rstrip("/")
+            if url and not (url.startswith("http://") or url.startswith("https://")):
+                raise HTTPException(400, "public_base_url must start with http:// or https://")
+            updates["public_base_url"] = url
         if updates:
             await db.store_settings.update_one(
                 {"_id": "store_settings"},
@@ -1473,6 +1567,10 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         discount_type = (data.get("discount_type") or "flat").lower()
         if discount_type not in ("flat", "percent"):
             raise HTTPException(400, "discount_type must be 'flat' or 'percent'")
+        valid_from = _validate_iso_date(data.get("valid_from", ""), "valid_from")
+        valid_to = _validate_iso_date(data.get("valid_to", ""), "valid_to")
+        if valid_from and valid_to and valid_from > valid_to:
+            raise HTTPException(400, "valid_from must be on or before valid_to")
         doc = {
             "id": "cpn-" + uuid.uuid4().hex[:8],
             "code": code,
@@ -1483,8 +1581,8 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
             "max_discount": float(data.get("max_discount", 0) or 0),  # cap for percent type; 0 = no cap
             "usage_limit": int(data.get("usage_limit", 0) or 0),     # 0 = unlimited
             "used_count": 0,
-            "valid_from": (data.get("valid_from") or "").strip(),
-            "valid_to": (data.get("valid_to") or "").strip(),
+            "valid_from": valid_from,
+            "valid_to": valid_to,
             "active": bool(data.get("active", True)),
             "created_at": _now(),
             "updated_at": _now(),
@@ -1503,6 +1601,14 @@ def init_agent_store(db, get_current_user, JWT_SECRET, JWT_ALGORITHM, create_tok
         if "usage_limit" in updates: updates["usage_limit"] = int(updates["usage_limit"] or 0)
         if "discount_type" in updates and updates["discount_type"] not in ("flat", "percent"):
             raise HTTPException(400, "discount_type must be 'flat' or 'percent'")
+        if "valid_from" in updates:
+            updates["valid_from"] = _validate_iso_date(updates["valid_from"], "valid_from")
+        if "valid_to" in updates:
+            updates["valid_to"] = _validate_iso_date(updates["valid_to"], "valid_to")
+        vf = updates.get("valid_from", "")
+        vt = updates.get("valid_to", "")
+        if vf and vt and vf > vt:
+            raise HTTPException(400, "valid_from must be on or before valid_to")
         if updates:
             updates["updated_at"] = _now()
             await db.store_coupons.update_one({"id": cid}, {"$set": updates})
